@@ -8,11 +8,31 @@ sections should follow the order `Added`, `Changed`, `Deprecated`, `Fixed` and
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## 0.25.1-dev
+## 0.26.1-dev
+
+### Added
+
+- Web Assembly build support (without the PTY modules)
+- `tty::foreground_process_path` to query the working directory of a PTY's controlling process
+
+### Fixed
+
+- Panic when the PTY could not be set to non-blocking
+- Off-by-one in ViMotion::ParagraphUp
+- Unbounded per-cell memory usage for zero-width cells
+- Unsoundness in `Row::new` when `columns == 0`
+- Fix CSI 1 J behavior when cursor is on the 2nd line
+
+## 0.26.0
+
+### Added
+
+- New `escape_args` field on `tty::Options` for Windows shell argument escaping control
 
 ### Changed
 
 - Pass `-q` to `login` on macOS if `~/.hushlogin` is present
+- **`ChildEvent::Exited` and `Event::ChildExit` now contain `ExitStatus` instead of `i32`**
 
 ## 0.25.0
 
