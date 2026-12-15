@@ -122,6 +122,10 @@ pub struct Window {
     current_mouse_cursor: CursorIcon,
     mouse_visible: bool,
     ime_inhibitor: ImeInhibitor,
+
+    /// Opaque backdrop keeping the macOS titlebar visible on transparent windows.
+    #[cfg(target_os = "macos")]
+    titlebar_backdrop: Option<titlebar::TitlebarBackdrop>,
 }
 
 impl Window {
@@ -194,10 +198,18 @@ impl Window {
         window.set_ime_purpose(ImePurpose::Terminal);
 
         // Set initial transparency hint.
-        window.set_transparent(config.window_opacity() < 1.);
+        let transparent = config.window_opacity() < 1.;
+        window.set_transparent(transparent);
 
         #[cfg(target_os = "macos")]
         use_srgb_color_space(&window);
+
+        #[cfg(target_os = "macos")]
+        let titlebar_backdrop = if config.window.decorations == Decorations::Full {
+            titlebar::TitlebarBackdrop::new(&window, transparent)
+        } else {
+            None
+        };
 
         let scale_factor = window.scale_factor();
         log::info!("Window scale factor: {scale_factor}");
@@ -214,6 +226,8 @@ impl Window {
             window,
             is_x11,
             ime_inhibitor: Default::default(),
+            #[cfg(target_os = "macos")]
+            titlebar_backdrop,
         })
     }
 
@@ -370,6 +384,11 @@ impl Window {
 
     pub fn set_transparent(&self, transparent: bool) {
         self.window.set_transparent(transparent);
+
+        #[cfg(target_os = "macos")]
+        if let Some(titlebar) = &self.titlebar_backdrop {
+            titlebar.set_transparent(transparent);
+        }
     }
 
     pub fn set_blur(&self, blur: bool) {
@@ -534,4 +553,154 @@ fn use_srgb_color_space(window: &WinitWindow) {
     };
 
     view.window().unwrap().setColorSpace(Some(&NSColorSpace::sRGBColorSpace()));
+}
+
+/// Keep the macOS titlebar opaque while the terminal window itself is transparent.
+///
+/// On macOS 26+ the system titlebar background follows the window's non-opaque state, so
+/// `window.opacity < 1` makes the titlebar fully transparent too. This adds an opaque backdrop
+/// behind the titlebar controls and hides the system background view while the window is
+/// transparent, restoring the regular system titlebar background.
+#[cfg(target_os = "macos")]
+mod titlebar {
+    use objc2::rc::Retained;
+    use objc2::runtime::NSObject;
+    use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
+    use objc2_app_kit::{
+        NSAutoresizingMaskOptions, NSColor, NSRectFill, NSResponder, NSView, NSWindowOrderingMode,
+    };
+    use objc2_foundation::{NSRect, NSString};
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use winit::window::Window as WinitWindow;
+
+    define_class!(
+        // SAFETY:
+        // - `NSView` only requires subclassing on the main thread, which `MainThreadOnly`
+        //   enforces.
+        // - `TitlebarBackdropView` does not implement `Drop`.
+        #[unsafe(super(NSView, NSResponder, NSObject))]
+        #[thread_kind = MainThreadOnly]
+        #[name = "AlacrittyTitlebarBackdropView"]
+        #[ivars = ()]
+        struct TitlebarBackdropView;
+
+        impl TitlebarBackdropView {
+            #[unsafe(method(drawRect:))]
+            fn draw_rect(&self, _dirty_rect: NSRect) {
+                NSColor::windowBackgroundColor().setFill();
+                NSRectFill(self.bounds());
+            }
+
+            #[unsafe(method(viewDidChangeEffectiveAppearance))]
+            fn view_did_change_effective_appearance(&self) {
+                self.setNeedsDisplay(true);
+            }
+        }
+    );
+
+    impl TitlebarBackdropView {
+        fn new(mtm: MainThreadMarker, frame: NSRect) -> Retained<Self> {
+            let this = Self::alloc(mtm).set_ivars(());
+            // SAFETY: `initWithFrame:` is the designated initializer for `NSView`.
+            unsafe { msg_send![super(this), initWithFrame: frame] }
+        }
+    }
+
+    pub(super) struct TitlebarBackdrop {
+        view: Retained<TitlebarBackdropView>,
+    }
+
+    impl TitlebarBackdrop {
+        pub(super) fn new(window: &WinitWindow, transparent: bool) -> Option<Self> {
+            let view = match window.window_handle().ok()?.as_raw() {
+                RawWindowHandle::AppKit(handle) => {
+                    // SAFETY: The handle is guaranteed to be valid while the window exists.
+                    unsafe { handle.ns_view.cast::<NSView>().as_ref() }
+                },
+                _ => return None,
+            };
+
+            let ns_window = view.window()?;
+            let content_view = ns_window.contentView()?;
+            // SAFETY: The content view always has a superview (the window's theme frame).
+            let theme_frame = unsafe { content_view.superview()? };
+
+            let container = find_titlebar_container(&theme_frame, &content_view)?;
+            let background = find_titlebar_background(&container);
+
+            let mtm = MainThreadMarker::new()?;
+            let backdrop = TitlebarBackdropView::new(mtm, container.bounds());
+            backdrop.setAutoresizingMask(
+                NSAutoresizingMaskOptions::ViewWidthSizable
+                    | NSAutoresizingMaskOptions::ViewHeightSizable,
+            );
+
+            // Place the opaque backdrop directly above the system titlebar background, so
+            // the system views are left untouched and remain visible above the backdrop.
+            if let Some(background) = background {
+                container.addSubview_positioned_relativeTo(
+                    &backdrop,
+                    NSWindowOrderingMode::Above,
+                    Some(&background),
+                );
+            } else if let Some(first_subview) = container.subviews().to_vec().into_iter().next() {
+                container.addSubview_positioned_relativeTo(
+                    &backdrop,
+                    NSWindowOrderingMode::Below,
+                    Some(&first_subview),
+                );
+            } else {
+                container.addSubview(&backdrop);
+            }
+
+            let titlebar = Self { view: backdrop };
+            titlebar.set_transparent(transparent);
+            Some(titlebar)
+        }
+
+        pub(super) fn set_transparent(&self, transparent: bool) {
+            self.view.setHidden(!transparent);
+
+            if transparent {
+                self.view.setNeedsDisplay(true);
+            }
+        }
+    }
+
+    fn find_titlebar_container(
+        theme_frame: &NSView,
+        content_view: &NSView,
+    ) -> Option<Retained<NSView>> {
+        let subviews = theme_frame.subviews().to_vec();
+
+        if let Some(container) =
+            subviews.iter().find(|view| class_name(view).contains("TitlebarContainer"))
+        {
+            return Some(container.clone());
+        }
+
+        // Fallback for unknown private class names: pick the view above the content area.
+        let content_frame = content_view.frame();
+        let theme_bounds = theme_frame.bounds();
+        subviews.into_iter().find(|view| {
+            let frame = view.frame();
+            frame.size.height > 0.0
+                && frame.size.width >= theme_bounds.size.width - 1.0
+                && frame.origin.y >= content_frame.origin.y + content_frame.size.height - 1.0
+        })
+    }
+
+    fn find_titlebar_background(container: &NSView) -> Option<Retained<NSView>> {
+        container.subviews().to_vec().into_iter().find(|view| {
+            let name = class_name(view);
+            name.contains("TitlebarBackground")
+                || name.contains("VisualEffect")
+                || name.contains("GlassEffect")
+        })
+    }
+
+    fn class_name(view: &NSView) -> String {
+        let name: Retained<NSString> = unsafe { msg_send![view, className] };
+        name.to_string()
+    }
 }
