@@ -646,45 +646,55 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
                 _ => ClickState::Click,
             };
 
+            let extend_selection = button == MouseButton::Left
+                && self.ctx.mouse().click_state == ClickState::Click
+                && self.ctx.modifiers().state().shift_key()
+                && !self.ctx.selection_is_empty();
+
             // Load mouse point, treating message bar and padding as the closest cell.
             let display_offset = self.ctx.terminal().grid().display_offset();
             let point = self.ctx.mouse().point(&self.ctx.size_info(), display_offset);
 
             if let MouseButton::Left = button {
-                self.on_left_click(point)
+                self.on_left_click(point, extend_selection)
             }
         }
     }
 
     /// Handle left click selection and vi mode cursor movement.
-    fn on_left_click(&mut self, point: Point) {
+    fn on_left_click(&mut self, point: Point, extend_selection: bool) {
         let side = self.ctx.mouse().cell_side;
         let control = self.ctx.modifiers().state().control_key();
 
-        match self.ctx.mouse().click_state {
-            ClickState::Click => {
-                // Don't launch URLs if this click cleared the selection.
-                self.ctx.mouse_mut().block_hint_launcher = !self.ctx.selection_is_empty();
+        if extend_selection {
+            self.ctx.mouse_mut().block_hint_launcher = true;
+            self.ctx.update_selection(point, side);
+        } else {
+            match self.ctx.mouse().click_state {
+                ClickState::Click => {
+                    // Don't launch URLs if this click cleared the selection.
+                    self.ctx.mouse_mut().block_hint_launcher = !self.ctx.selection_is_empty();
 
-                self.ctx.clear_selection();
+                    self.ctx.clear_selection();
 
-                // Start new empty selection.
-                if control {
-                    self.ctx.start_selection(SelectionType::Block, point, side);
-                } else {
-                    self.ctx.start_selection(SelectionType::Simple, point, side);
-                }
-            },
-            ClickState::DoubleClick if !control => {
-                self.ctx.mouse_mut().block_hint_launcher = true;
-                self.ctx.start_selection(SelectionType::Semantic, point, side);
-            },
-            ClickState::TripleClick if !control => {
-                self.ctx.mouse_mut().block_hint_launcher = true;
-                self.ctx.start_selection(SelectionType::Lines, point, side);
-            },
-            _ => (),
-        };
+                    // Start new empty selection.
+                    if control {
+                        self.ctx.start_selection(SelectionType::Block, point, side);
+                    } else {
+                        self.ctx.start_selection(SelectionType::Simple, point, side);
+                    }
+                },
+                ClickState::DoubleClick if !control => {
+                    self.ctx.mouse_mut().block_hint_launcher = true;
+                    self.ctx.start_selection(SelectionType::Semantic, point, side);
+                },
+                ClickState::TripleClick if !control => {
+                    self.ctx.mouse_mut().block_hint_launcher = true;
+                    self.ctx.start_selection(SelectionType::Lines, point, side);
+                },
+                _ => (),
+            };
+        }
 
         // Move vi mode cursor to mouse click position.
         if self.ctx.terminal().mode().contains(TermMode::VI) && !self.ctx.search_active() {
@@ -1157,6 +1167,8 @@ mod tests {
     use winit::window::WindowId;
 
     use alacritty_terminal::event::Event as TerminalEvent;
+    use alacritty_terminal::index::Line;
+    use alacritty_terminal::selection::Selection;
 
     use crate::config::Binding;
     use crate::message_bar::MessageBuffer;
@@ -1165,6 +1177,39 @@ mod tests {
 
     struct MockEventProxy;
     impl EventListener for MockEventProxy {}
+
+    fn shift_clicks(
+        selection: Option<Selection>,
+        positions: &[(usize, usize)],
+    ) -> Option<Selection> {
+        let mut clipboard = Clipboard::new_nop();
+        let cfg = UiConfig::default();
+        let size = SizeInfo::new(21.0, 51.0, 3.0, 3.0, 0., 0., false);
+        let mut terminal = Term::new(cfg.term_options(), &size, MockEventProxy);
+        terminal.selection = selection;
+        let mut mouse = Mouse { x: positions[0].0, y: positions[0].1, ..Mouse::default() };
+        let mut inline_search_state = InlineSearchState::default();
+        let mut message_buffer = MessageBuffer::default();
+        let context = ActionContext {
+            terminal: &mut terminal,
+            mouse: &mut mouse,
+            size_info: &size,
+            clipboard: &mut clipboard,
+            modifiers: ModifiersState::SHIFT.into(),
+            message_buffer: &mut message_buffer,
+            inline_search_state: &mut inline_search_state,
+            config: &cfg,
+        };
+        let mut processor = Processor::new(context);
+
+        for &(x, y) in positions {
+            processor.ctx.mouse.x = x;
+            processor.ctx.mouse.y = y;
+            processor.on_mouse_press(MouseButton::Left);
+        }
+
+        processor.ctx.terminal.selection.clone()
+    }
 
     struct ActionContext<'a, T> {
         pub terminal: &'a mut Term<T>,
@@ -1212,7 +1257,21 @@ mod tests {
         }
 
         fn selection_is_empty(&self) -> bool {
-            true
+            self.terminal.selection.as_ref().is_none_or(Selection::is_empty)
+        }
+
+        fn clear_selection(&mut self) {
+            self.terminal.selection = None;
+        }
+
+        fn start_selection(&mut self, ty: SelectionType, point: Point, side: Side) {
+            self.terminal.selection = Some(Selection::new(ty, point, side));
+        }
+
+        fn update_selection(&mut self, point: Point, side: Side) {
+            if let Some(selection) = &mut self.terminal.selection {
+                selection.update(point, side);
+            }
         }
 
         fn scroll(&mut self, scroll: Scroll) {
@@ -1491,6 +1550,100 @@ mod tests {
         },
         end_state: ClickState::Click,
         input_delay: Duration::ZERO,
+    }
+
+    #[test]
+    fn shift_click_extends_existing_selection() {
+        let mut clipboard = Clipboard::new_nop();
+        let cfg = UiConfig::default();
+        let size = SizeInfo::new(21.0, 51.0, 3.0, 3.0, 0., 0., false);
+        let mut terminal = Term::new(cfg.term_options(), &size, MockEventProxy);
+
+        let anchor = Point::new(Line(1), Column(1));
+        let mut selection = Selection::new(SelectionType::Simple, anchor, Side::Left);
+        selection.update(Point::new(Line(2), Column(1)), Side::Right);
+        terminal.selection = Some(selection);
+
+        let mut mouse = Mouse { x: 9, y: 9, ..Mouse::default() };
+        let mut inline_search_state = InlineSearchState::default();
+        let mut message_buffer = MessageBuffer::default();
+        let context = ActionContext {
+            terminal: &mut terminal,
+            mouse: &mut mouse,
+            size_info: &size,
+            clipboard: &mut clipboard,
+            modifiers: ModifiersState::SHIFT.into(),
+            message_buffer: &mut message_buffer,
+            inline_search_state: &mut inline_search_state,
+            config: &cfg,
+        };
+        let mut processor = Processor::new(context);
+
+        processor.on_mouse_press(MouseButton::Left);
+
+        let extent = Point::new(Line(3), Column(3));
+        let mut expected = Selection::new(SelectionType::Simple, anchor, Side::Left);
+        expected.update(extent, Side::Left);
+        assert_eq!(processor.ctx.terminal.selection.as_ref(), Some(&expected));
+        assert_eq!(processor.ctx.mouse.click_state, ClickState::Click);
+        assert!(processor.ctx.mouse.block_hint_launcher);
+
+        // A subsequent non-multi-click Shift click moves the same endpoint.
+        processor.ctx.mouse.x = 15;
+        processor.ctx.mouse.y = 15;
+        processor.ctx.mouse.last_click_timestamp = Instant::now() - CLICK_THRESHOLD;
+        processor.on_mouse_press(MouseButton::Left);
+
+        expected.update(Point::new(Line(5), Column(5)), Side::Left);
+        assert_eq!(processor.ctx.terminal.selection.as_ref(), Some(&expected));
+        assert_eq!(processor.ctx.mouse.click_state, ClickState::Click);
+    }
+
+    #[test]
+    fn shift_multi_click_keeps_word_and_line_selection() {
+        let existing = {
+            let mut selection =
+                Selection::new(SelectionType::Simple, Point::new(Line(1), Column(1)), Side::Left);
+            selection.update(Point::new(Line(2), Column(1)), Side::Right);
+            selection
+        };
+
+        for selection in [None, Some(existing)] {
+            let double_click = shift_clicks(selection.clone(), &[(3, 3), (3, 3)]);
+            assert_eq!(double_click.as_ref().unwrap().ty, SelectionType::Semantic);
+
+            let triple_click = shift_clicks(selection, &[(3, 3), (3, 3), (3, 3)]);
+            assert_eq!(triple_click.as_ref().unwrap().ty, SelectionType::Lines);
+        }
+    }
+
+    #[test]
+    fn shift_click_without_selection_starts_regular_selection() {
+        let mut clipboard = Clipboard::new_nop();
+        let cfg = UiConfig::default();
+        let size = SizeInfo::new(21.0, 51.0, 3.0, 3.0, 0., 0., false);
+        let mut terminal = Term::new(cfg.term_options(), &size, MockEventProxy);
+        let mut mouse = Mouse { x: 3, y: 3, ..Mouse::default() };
+        let mut inline_search_state = InlineSearchState::default();
+        let mut message_buffer = MessageBuffer::default();
+        let context = ActionContext {
+            terminal: &mut terminal,
+            mouse: &mut mouse,
+            size_info: &size,
+            clipboard: &mut clipboard,
+            modifiers: ModifiersState::SHIFT.into(),
+            message_buffer: &mut message_buffer,
+            inline_search_state: &mut inline_search_state,
+            config: &cfg,
+        };
+        let mut processor = Processor::new(context);
+
+        processor.on_mouse_press(MouseButton::Left);
+
+        let expected =
+            Selection::new(SelectionType::Simple, Point::new(Line(1), Column(1)), Side::Left);
+        assert_eq!(processor.ctx.terminal.selection.as_ref(), Some(&expected));
+        assert_eq!(processor.ctx.mouse.click_state, ClickState::Click);
     }
 
     test_process_binding! {
