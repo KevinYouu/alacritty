@@ -42,6 +42,7 @@ use crate::config::{
     Action, BindingMode, MouseAction, MouseEvent, SearchAction, UiConfig, ViAction,
 };
 use crate::display::hint::HintMatch;
+use crate::display::scrollbar::{self, ScrollbarDrag, ScrollbarGeometry};
 use crate::display::window::{ImeInhibitor, Window};
 use crate::display::{Display, SizeInfo};
 use crate::event::{
@@ -450,6 +451,198 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
         Self { ctx, _phantom: Default::default() }
     }
 
+    fn scrollbar_geometry(&mut self) -> Option<ScrollbarGeometry> {
+        if self.ctx.terminal().history_size() == 0 {
+            return None;
+        }
+
+        let size_info = self.ctx.size_info();
+        let scale_factor = self.ctx.window().scale_factor as f32;
+        let terminal = self.ctx.terminal();
+
+        ScrollbarGeometry::new(
+            &size_info,
+            terminal.history_size(),
+            terminal.screen_lines(),
+            terminal.grid().display_offset(),
+            scale_factor,
+        )
+    }
+
+    fn scrollbar_hovered(&mut self) -> bool {
+        let mouse = self.ctx.mouse();
+        if mouse.pointer_left_window {
+            return false;
+        }
+        let (x, y) = (mouse.x, mouse.y);
+
+        self.scrollbar_geometry().is_some_and(|geometry| geometry.contains(x, y))
+    }
+
+    fn set_scrollbar_hover(&mut self, hovered: bool) -> bool {
+        let changed = self.ctx.mouse().scrollbar_hovered != hovered;
+        if changed {
+            let mouse = self.ctx.mouse_mut();
+            mouse.scrollbar_hovered = hovered;
+            mouse.scrollbar_scroll = 0.;
+        }
+
+        if changed {
+            let track_visible = hovered || self.ctx.mouse().scrollbar_dragging.is_some();
+            if self.ctx.display().set_scrollbar_track_visible(track_visible) {
+                self.ctx.mark_dirty();
+            }
+        }
+
+        changed
+    }
+
+    fn set_scrollbar_track_visible(&mut self, visible: bool) {
+        if self.ctx.display().set_scrollbar_track_visible(visible) {
+            self.ctx.mark_dirty();
+        }
+    }
+
+    fn scrollbar_scroll_to(&mut self, offset: usize) {
+        let current = self.ctx.terminal().grid().display_offset();
+        let delta = (offset as i64 - current as i64).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+        if delta != 0 {
+            self.ctx.scroll(Scroll::Delta(delta));
+        }
+    }
+
+    fn begin_scrollbar_drag(&mut self) -> bool {
+        let (x, y) = {
+            let mouse = self.ctx.mouse();
+            (mouse.x, mouse.y)
+        };
+        let Some(geometry) = self.scrollbar_geometry() else {
+            return false;
+        };
+        if !geometry.contains(x, y) {
+            return false;
+        }
+
+        // Stop any selection auto-scrolling before taking over the pointer.
+        let window_id = self.ctx.window().id();
+        let timer_id = TimerId::new(Topic::SelectionScrolling, window_id);
+        self.ctx.scheduler_mut().unschedule(timer_id);
+
+        // Do not let a scrollbar click turn the next terminal click into a multi-click.
+        let mouse = self.ctx.mouse_mut();
+        mouse.click_state = ClickState::None;
+        mouse.block_hint_launcher = true;
+
+        let grab_offset = if geometry.thumb_contains(x, y) {
+            geometry.grab_offset(y)
+        } else {
+            geometry.track_grab_offset()
+        };
+        let target = geometry.target_offset(y, grab_offset);
+
+        let mouse = self.ctx.mouse_mut();
+        mouse.scrollbar_dragging = Some(ScrollbarDrag { grab_offset });
+        mouse.scrollbar_scroll = 0.;
+
+        self.scrollbar_scroll_to(target);
+        self.set_scrollbar_hover(true);
+        self.set_scrollbar_track_visible(true);
+        self.ctx.window().set_mouse_cursor(CursorIcon::Default);
+        self.ctx.mark_dirty();
+        true
+    }
+
+    fn update_scrollbar_drag(&mut self) -> bool {
+        let Some(drag) = self.ctx.mouse().scrollbar_dragging else {
+            return false;
+        };
+        let y = self.ctx.mouse().y;
+        let Some(geometry) = self.scrollbar_geometry() else {
+            self.ctx.mouse_mut().scrollbar_dragging = None;
+            self.set_scrollbar_hover(false);
+            self.set_scrollbar_track_visible(false);
+            self.ctx.mark_dirty();
+            return false;
+        };
+
+        let target = geometry.target_offset(y, drag.grab_offset);
+        self.scrollbar_scroll_to(target);
+        self.ctx.window().set_mouse_cursor(CursorIcon::Default);
+        true
+    }
+
+    fn finish_scrollbar_drag(&mut self) {
+        self.ctx.mouse_mut().scrollbar_dragging = None;
+        self.ctx.mouse_mut().scrollbar_scroll = 0.;
+
+        let hovered = self.scrollbar_hovered();
+        self.set_scrollbar_hover(hovered);
+        self.set_scrollbar_track_visible(hovered);
+
+        let cursor = self.cursor_state();
+        self.ctx.window().set_mouse_cursor(cursor);
+        self.ctx.mark_dirty();
+    }
+
+    fn cancel_scrollbar_drag(&mut self) {
+        if self.ctx.mouse_mut().scrollbar_dragging.take().is_some() {
+            self.ctx.mouse_mut().scrollbar_scroll = 0.;
+            let hovered = self.scrollbar_hovered();
+            self.set_scrollbar_hover(hovered);
+            self.set_scrollbar_track_visible(hovered);
+            self.ctx.mark_dirty();
+        }
+    }
+
+    fn scrollbar_wheel_input(&mut self, delta: &MouseScrollDelta, phase: TouchPhase) -> bool {
+        if !self.scrollbar_hovered() {
+            self.ctx.mouse_mut().scrollbar_scroll = 0.;
+            return false;
+        }
+
+        let cell_height = self.ctx.size_info().cell_height() as f64;
+        let delta_y = match delta {
+            MouseScrollDelta::LineDelta(columns, lines) => {
+                let Some(lines) = scrollbar::vertical_line_delta(*columns, *lines) else {
+                    return false;
+                };
+                lines as f64 * cell_height
+            },
+            MouseScrollDelta::PixelDelta(position) => match phase {
+                TouchPhase::Started => {
+                    self.ctx.mouse_mut().scrollbar_scroll = 0.;
+                    if scrollbar::vertical_pixel_delta(position.x, position.y).is_none() {
+                        return false;
+                    }
+                    self.set_scrollbar_hover(true);
+                    return true;
+                },
+                TouchPhase::Moved => {
+                    let Some(delta_y) = scrollbar::vertical_pixel_delta(position.x, position.y)
+                    else {
+                        return false;
+                    };
+                    delta_y
+                },
+                _ => return false,
+            },
+        };
+        self.set_scrollbar_hover(true);
+
+        let multiplier =
+            self.ctx.config().scrolling.multiplier as f64 * scrollbar::WHEEL_MULTIPLIER;
+        let mut accumulated = self.ctx.mouse().scrollbar_scroll;
+        let lines =
+            scrollbar::accumulate_lines(&mut accumulated, delta_y * multiplier, cell_height);
+        self.ctx.mouse_mut().scrollbar_scroll = accumulated;
+
+        if lines != 0 {
+            self.ctx.scroll(Scroll::Delta(lines));
+        }
+
+        true
+    }
+
     #[inline]
     pub fn mouse_moved(&mut self, position: PhysicalPosition<f64>) {
         let size_info = self.ctx.size_info();
@@ -458,34 +651,51 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
 
         let lmb_pressed = self.ctx.mouse().left_button_state == ElementState::Pressed;
         let rmb_pressed = self.ctx.mouse().right_button_state == ElementState::Pressed;
-        if !self.ctx.selection_is_empty() && (lmb_pressed || rmb_pressed) {
+        if self.ctx.mouse().scrollbar_dragging.is_none()
+            && !self.ctx.selection_is_empty()
+            && (lmb_pressed || rmb_pressed)
+        {
             self.update_selection_scrolling(y);
         }
 
         let display_offset = self.ctx.terminal().grid().display_offset();
         let old_point = self.ctx.mouse().point(&size_info, display_offset);
 
+        let pointer_left_window =
+            x < 0 || y < 0 || x >= size_info.width() as i32 || y >= size_info.height() as i32;
         let x = x.clamp(0, size_info.width() as i32 - 1) as usize;
         let y = y.clamp(0, size_info.height() as i32 - 1) as usize;
-        self.ctx.mouse_mut().x = x;
-        self.ctx.mouse_mut().y = y;
+        let mouse = self.ctx.mouse_mut();
+        mouse.x = x;
+        mouse.y = y;
+        mouse.pointer_left_window = pointer_left_window;
 
-        let inside_text_area = size_info.contains_point(x, y);
+        let scrollbar_hovered = self.scrollbar_hovered();
+        let inside_text_area =
+            !pointer_left_window && size_info.contains_point(x, y) && !scrollbar_hovered;
         let cell_side = self.cell_side(x);
+        let inside_changed = self.ctx.mouse().inside_text_area != inside_text_area;
+        let cell_side_changed = self.ctx.mouse().cell_side != cell_side;
+
+        let mouse = self.ctx.mouse_mut();
+        mouse.inside_text_area = inside_text_area;
+        mouse.cell_side = cell_side;
+
+        let hover_changed = self.set_scrollbar_hover(scrollbar_hovered);
+        if self.ctx.mouse().scrollbar_dragging.is_some() && self.update_scrollbar_drag() {
+            let mouse = self.ctx.mouse_mut();
+            mouse.hint_highlight_dirty = true;
+            mouse.block_hint_launcher = true;
+            return;
+        }
 
         let point = self.ctx.mouse().point(&size_info, display_offset);
         let cell_changed = old_point != point;
 
         // If the mouse hasn't changed cells, do nothing.
-        if !cell_changed
-            && self.ctx.mouse().cell_side == cell_side
-            && self.ctx.mouse().inside_text_area == inside_text_area
-        {
+        if !hover_changed && !cell_changed && !cell_side_changed && !inside_changed {
             return;
         }
-
-        self.ctx.mouse_mut().inside_text_area = inside_text_area;
-        self.ctx.mouse_mut().cell_side = cell_side;
 
         // Update mouse state and check for URL change.
         let mouse_state = self.cursor_state();
@@ -733,6 +943,10 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
     }
 
     pub fn mouse_wheel_input(&mut self, delta: MouseScrollDelta, phase: TouchPhase) {
+        if self.scrollbar_wheel_input(&delta, phase) {
+            return;
+        }
+
         let multiplier = self.ctx.config().scrolling.multiplier;
         match delta {
             MouseScrollDelta::LineDelta(columns, lines) => {
@@ -838,6 +1052,21 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
     }
 
     pub fn on_focus_change(&mut self, is_focused: bool) {
+        if !is_focused {
+            let scrollbar_active =
+                self.ctx.mouse().scrollbar_dragging.is_some() || self.ctx.mouse().scrollbar_hovered;
+            self.cancel_scrollbar_drag();
+            let hover_changed = self.ctx.mouse().scrollbar_hovered;
+            self.ctx.mouse_mut().scrollbar_hovered = false;
+            self.ctx.mouse_mut().scrollbar_scroll = 0.;
+            if scrollbar_active {
+                self.set_scrollbar_track_visible(false);
+            }
+            if hover_changed {
+                self.ctx.mark_dirty();
+            }
+        }
+
         if self.ctx.terminal().mode().contains(TermMode::FOCUS_IN_OUT) {
             let chr = if is_focused { "I" } else { "O" };
 
@@ -1003,6 +1232,18 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
             _ => (),
         }
 
+        if button == MouseButton::Left {
+            if state == ElementState::Pressed {
+                self.cancel_scrollbar_drag();
+                if self.begin_scrollbar_drag() {
+                    return;
+                }
+            } else if self.ctx.mouse().scrollbar_dragging.is_some() {
+                self.finish_scrollbar_drag();
+                return;
+            }
+        }
+
         // Skip normal mouse events if the message bar has been clicked.
         if self.message_bar_cursor_state() == Some(CursorIcon::Pointer)
             && state == ElementState::Pressed
@@ -1104,6 +1345,8 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
 
     /// Icon state of the cursor.
     fn cursor_state(&mut self) -> CursorIcon {
+        let scrollbar_hovered =
+            self.ctx.mouse().scrollbar_dragging.is_some() || self.scrollbar_hovered();
         let display_offset = self.ctx.terminal().grid().display_offset();
         let point = self.ctx.mouse().point(&self.ctx.size_info(), display_offset);
         let hyperlink = self.ctx.terminal().grid()[point].hyperlink();
@@ -1113,6 +1356,8 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
 
         if let Some(mouse_state) = self.message_bar_cursor_state() {
             mouse_state
+        } else if scrollbar_hovered {
+            CursorIcon::Default
         } else if self.ctx.display().highlighted_hint.as_ref().is_some_and(hint_highlighted) {
             CursorIcon::Pointer
         } else if !self.ctx.modifiers().state().shift_key() && self.ctx.mouse_mode() {

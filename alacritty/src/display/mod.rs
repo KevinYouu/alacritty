@@ -49,6 +49,7 @@ use crate::display::cursor::IntoRects;
 use crate::display::damage::{DamageTracker, damage_y_to_viewport_y};
 use crate::display::hint::{HintMatch, HintState};
 use crate::display::meter::Meter;
+use crate::display::scrollbar::{ScrollbarGeometry, ScrollbarRect, ScrollbarVisual};
 use crate::display::window::Window;
 use crate::event::{Event, EventType, Mouse, SearchState};
 use crate::message_bar::{MessageBuffer, MessageType};
@@ -61,6 +62,7 @@ pub mod color;
 pub mod content;
 pub mod cursor;
 pub mod hint;
+pub(crate) mod scrollbar;
 pub mod window;
 
 mod bell;
@@ -78,6 +80,15 @@ const SHORTENER: char = '…';
 
 /// Color which is used to highlight damaged rects when debugging.
 const DAMAGE_RECT_COLOR: Rgb = Rgb::new(255, 0, 255);
+
+/// Convert a scrollbar rectangle into conservative integer damage bounds.
+fn scrollbar_damage_bounds(rect: ScrollbarRect) -> (i32, i32, i32, i32) {
+    let left = rect.x.floor() as i32;
+    let top = rect.y.floor() as i32;
+    let right = (rect.x + rect.width).ceil() as i32;
+    let bottom = (rect.y + rect.height).ceil() as i32;
+    (left, top, right - left, bottom - top)
+}
 
 #[derive(Debug)]
 pub enum Error {
@@ -385,6 +396,12 @@ pub struct Display {
     /// Font size used by the window.
     pub font_size: FontSize,
 
+    /// Whether the scrollbar track should currently be shown.
+    scrollbar_track_visible: bool,
+
+    /// Scrollbar rectangles drawn in the previous frame.
+    last_scrollbar_visual: Option<ScrollbarVisual>,
+
     // Mouse point position when highlighting hints.
     hint_mouse_point: Option<Point>,
 
@@ -537,6 +554,8 @@ impl Display {
             hint_mouse_point: Default::default(),
             pending_update: Default::default(),
             cursor_hidden: Default::default(),
+            scrollbar_track_visible: Default::default(),
+            last_scrollbar_visual: Default::default(),
             meter: Default::default(),
             ime: Default::default(),
         })
@@ -796,6 +815,13 @@ impl Display {
         let total_lines = terminal.grid().total_lines();
         let metrics = self.glyph_cache.font_metrics();
         let size_info = self.size_info;
+        let scrollbar_geometry = ScrollbarGeometry::new(
+            &size_info,
+            terminal.history_size(),
+            terminal.screen_lines(),
+            display_offset,
+            self.window.scale_factor as f32,
+        );
 
         let vi_mode = terminal.mode().contains(TermMode::VI);
         let vi_cursor_point = if vi_mode { Some(terminal.vi_mode_cursor.point) } else { None };
@@ -961,6 +987,35 @@ impl Display {
             }
         }
 
+        // Draw the scrollbar above terminal content, but below the message bar.
+        let scrollbar_visual = scrollbar_geometry
+            .as_ref()
+            .map(|geometry| geometry.visual(self.scrollbar_track_visible));
+        if self.last_scrollbar_visual != scrollbar_visual {
+            for visual in [self.last_scrollbar_visual, scrollbar_visual].into_iter().flatten() {
+                for rect in visual.track.into_iter().chain(Some(visual.thumb)) {
+                    let (x, y, width, height) = scrollbar_damage_bounds(rect);
+                    self.damage_tracker.frame().add_viewport_rect(&size_info, x, y, width, height);
+                }
+            }
+            self.last_scrollbar_visual = scrollbar_visual;
+        }
+        if let Some(visual) = scrollbar_visual {
+            let color = config.colors.primary.foreground;
+            if let Some(track) = visual.track {
+                rects.push(RenderRect::new(
+                    track.x,
+                    track.y,
+                    track.width,
+                    track.height,
+                    color,
+                    0.2,
+                ));
+            }
+            let thumb = visual.thumb;
+            rects.push(RenderRect::new(thumb.x, thumb.y, thumb.width, thumb.height, color, 0.55));
+        }
+
         if let Some(message) = message_buffer.message() {
             let search_offset = usize::from(search_state.regex().is_some());
             let text = message.text(&size_info);
@@ -1046,6 +1101,13 @@ impl Display {
         self.damage_tracker.swap_damage();
     }
 
+    /// Update whether the scrollbar track is shown and return whether this changed.
+    pub fn set_scrollbar_track_visible(&mut self, visible: bool) -> bool {
+        let changed = self.scrollbar_track_visible != visible;
+        self.scrollbar_track_visible = visible;
+        changed
+    }
+
     /// Update to a new configuration.
     pub fn update_config(&mut self, config: &UiConfig) {
         self.damage_tracker.debug = config.debug.highlight_damage;
@@ -1080,11 +1142,26 @@ impl Display {
             self.damage_tracker.frame().mark_fully_damaged();
         }
 
-        // Abort if mouse highlighting conditions are not met.
+        // Abort if mouse highlighting conditions are not met, including while the scrollbar owns
+        // the pointer.
+        let scrollbar_active = mouse.scrollbar_dragging.is_some()
+            || (!mouse.pointer_left_window
+                && ScrollbarGeometry::new(
+                    &self.size_info,
+                    term.history_size(),
+                    term.screen_lines(),
+                    term.grid().display_offset(),
+                    self.window.scale_factor as f32,
+                )
+                .is_some_and(|geometry| geometry.contains(mouse.x, mouse.y)));
         if !self.window.mouse_visible()
             || !mouse.inside_text_area
+            || scrollbar_active
             || !term.selection.as_ref().is_none_or(Selection::is_empty)
         {
+            if scrollbar_active {
+                self.window.set_mouse_cursor(CursorIcon::Default);
+            }
             if self.highlighted_hint.take().is_some() {
                 self.damage_tracker.frame().mark_fully_damaged();
                 dirty = true;
