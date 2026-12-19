@@ -1,8 +1,10 @@
 <p align="center">
-    <img width="200" alt="Alacritty Logo" src="https://raw.githubusercontent.com/KevinYouu/alacritty/master/extra/logo/compat/alacritty-macos.png">
+    <img width="200" alt="Alacritty Logo" src="https://raw.githubusercontent.com/KevinYouu/alacritty/main/extra/logo/compat/alacritty-macos.png">
 </p>
 
-> This repository only modifies the macOS icon
+> This repository is a fork of Alacritty. It includes a custom macOS icon, an
+> interactive scrollbar, shift-click selection, and an opaque macOS titlebar
+> backdrop.
 
 <h1 align="center">Alacritty - A fast, cross-platform, OpenGL terminal emulator</h1>
 
@@ -23,7 +25,8 @@ The software is considered to be at a **beta** level of readiness; there are
 a few missing features and bugs to be fixed, but it is already used by many as
 a daily driver.
 
-Precompiled binaries are available from the [GitHub releases page](https://github.com/alacritty/alacritty/releases).
+Precompiled installers for this repository are available from the
+[GitHub releases page](https://github.com/KevinYouu/alacritty/releases).
 
 Join [`#alacritty`] on libera.chat if you have questions or looking for a quick help.
 
@@ -41,14 +44,41 @@ You can find an overview over the features available in Alacritty [here](./docs/
 
 ## Installation
 
-Alacritty can be installed by using various package managers on Linux, BSD,
-macOS and Windows.
+### One-click installation
 
-Prebuilt binaries for macOS and Windows can also be downloaded from the
-[GitHub releases page](https://github.com/alacritty/alacritty/releases).
+Install the latest release from this repository on macOS or Linux:
 
-For everyone else, the detailed instructions to install Alacritty can be found
-[here](INSTALL.md).
+```sh
+curl -fsSL https://raw.githubusercontent.com/KevinYouu/alacritty/main/install.sh | sh
+```
+
+To install a specific release tag:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/KevinYouu/alacritty/main/install.sh | \
+  ALACRITTY_VERSION=v0.1.5 sh
+```
+
+The script installs the universal `Alacritty-<tag>.dmg` into
+`/Applications/Alacritty.app` on macOS. On Debian/Ubuntu it installs the
+`Alacritty-<tag>-linux-x86_64.deb` package; other Linux distributions install
+the standalone `Alacritty-<tag>-linux-x86_64` binary to
+`/usr/local/bin/alacritty`. Linux release builds require glibc 2.35 or newer;
+musl-based distributions must build from source.
+
+Windows users can download and run the `x64` or `arm64` MSI installer from the
+[releases page](https://github.com/KevinYouu/alacritty/releases).
+
+### Manual installation
+
+Alacritty can also be installed using package managers on Linux, BSD, macOS,
+and Windows. To build and install from this checkout on macOS, run:
+
+```sh
+make install-app
+```
+
+For manual build instructions, see [INSTALL.md](INSTALL.md).
 
 ### Requirements
 
@@ -74,7 +104,7 @@ following locations:
 
 On Windows, the config file will be looked for in:
 
-* `%APPDATA%\alacritty\alacritty.toml`
+- `%APPDATA%\alacritty\alacritty.toml`
 
 ## Contributing
 

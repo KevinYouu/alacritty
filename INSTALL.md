@@ -1,3 +1,50 @@
+# Quick Installation
+
+This repository publishes installers from its
+[GitHub releases page](https://github.com/KevinYouu/alacritty/releases). Pushing
+a `v*` tag builds installers for macOS, Windows, and Linux through GitHub
+Actions.
+
+## One-click installer
+
+On macOS and Linux, install the latest published release with:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/KevinYouu/alacritty/main/install.sh | sh
+```
+
+Install a specific tag with `ALACRITTY_VERSION`:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/KevinYouu/alacritty/main/install.sh | \
+  ALACRITTY_VERSION=v0.1.5 sh
+```
+
+The installer downloads release assets from this repository:
+
+- macOS: `Alacritty-<tag>.dmg`, installed to `/Applications/Alacritty.app`.
+  Set `ALACRITTY_APP_DIR` to install elsewhere.
+- Linux (x86_64): `Alacritty-<tag>-linux-x86_64.deb` on Debian/Ubuntu (via
+  `apt-get`), or the standalone `Alacritty-<tag>-linux-x86_64` binary installed
+  to `/usr/local/bin/alacritty` on other distributions. Prebuilt Linux builds
+  require glibc 2.35 or newer; musl-based distributions must build from source.
+
+For Windows, download and run `Alacritty-<tag>-x64-installer.msi` or
+`Alacritty-<tag>-arm64-installer.msi` from the releases page.
+
+## Build and install from this checkout
+
+On macOS:
+
+```sh
+make install-app
+```
+
+This builds `Alacritty.app` and installs it into `/Applications`. Override the
+destination with `make install-app APP_INSTALL_DIR=/path/to/dir`.
+
+The manual build instructions below apply to this repository as well.
+
 # Cargo Installation
 
 If you're just interested in the Alacritty binary and you don't need the
@@ -53,7 +100,7 @@ Please refer to the [Dependencies](#dependencies) section.
 Before compiling Alacritty, you'll have to first clone the source code:
 
 ```sh
-git clone https://github.com/alacritty/alacritty.git
+git clone https://github.com/KevinYouu/alacritty.git
 cd alacritty
 ```
 
