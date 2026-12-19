@@ -53,6 +53,7 @@ use crate::config::{self, UiConfig};
 use crate::daemon::spawn_daemon;
 use crate::display::color::Rgb;
 use crate::display::hint::HintMatch;
+use crate::display::scrollbar::ScrollbarDrag;
 use crate::display::window::{ImeInhibitor, Window};
 use crate::display::{Display, Preedit, SizeInfo};
 use crate::input::{self, ActionContext as _, FONT_SIZE_STEP};
@@ -729,10 +730,14 @@ impl<'a, N: Notify + 'a, T: EventListener> input::ActionContext<T> for ActionCon
         let vi_mode = self.terminal.mode().contains(TermMode::VI);
 
         // Update selection.
-        if vi_mode && self.terminal.selection.as_ref().is_some_and(|s| !s.is_empty()) {
+        if vi_mode
+            && self.terminal.selection.as_ref().is_some_and(|s| !s.is_empty())
+            && self.mouse.scrollbar_dragging.is_none()
+        {
             self.update_selection(self.terminal.vi_mode_cursor.point, Side::Right);
-        } else if self.mouse.left_button_state == ElementState::Pressed
-            || self.mouse.right_button_state == ElementState::Pressed
+        } else if (self.mouse.left_button_state == ElementState::Pressed
+            || self.mouse.right_button_state == ElementState::Pressed)
+            && self.mouse.scrollbar_dragging.is_none()
         {
             let display_offset = self.terminal.grid().display_offset();
             let point = self.mouse.point(&self.size_info(), display_offset);
@@ -1782,6 +1787,10 @@ pub struct Mouse {
     pub last_click_button: MouseButton,
     pub click_state: ClickState,
     pub accumulated_scroll: AccumulatedScroll,
+    pub scrollbar_scroll: f64,
+    pub scrollbar_dragging: Option<ScrollbarDrag>,
+    pub scrollbar_hovered: bool,
+    pub pointer_left_window: bool,
     pub cell_side: Side,
     pub block_hint_launcher: bool,
     pub hint_highlight_dirty: bool,
@@ -1804,6 +1813,10 @@ impl Default for Mouse {
             block_hint_launcher: Default::default(),
             inside_text_area: Default::default(),
             accumulated_scroll: Default::default(),
+            scrollbar_scroll: Default::default(),
+            scrollbar_dragging: Default::default(),
+            scrollbar_hovered: Default::default(),
+            pointer_left_window: Default::default(),
             x: Default::default(),
             y: Default::default(),
         }
@@ -2019,6 +2032,18 @@ impl input::Processor<EventProxy, ActionContext<'_, Notifier, EventProxy>> {
                     },
                     WindowEvent::CursorLeft { .. } => {
                         self.ctx.mouse.inside_text_area = false;
+                        self.ctx.mouse.pointer_left_window = true;
+                        let hover_changed = self.ctx.mouse.scrollbar_hovered;
+                        self.ctx.mouse.scrollbar_hovered = false;
+                        self.ctx.mouse.scrollbar_scroll = 0.;
+
+                        // Keep the track visible while a drag is still in progress.
+                        let track_visible = self.ctx.mouse.scrollbar_dragging.is_some();
+                        let track_changed =
+                            self.ctx.display.set_scrollbar_track_visible(track_visible);
+                        if hover_changed || track_changed {
+                            *self.ctx.dirty = true;
+                        }
 
                         if self.ctx.display().highlighted_hint.is_some() {
                             *self.ctx.dirty = true;
