@@ -98,8 +98,11 @@ download() {
   url="$1"
   dest="$2"
   log "Downloading $url"
-  curl -fL --retry 3 --retry-delay 2 --connect-timeout 15 -o "$dest" "$url" ||
-    fail "Failed to download $url"
+  curl -fL --retry 3 --retry-delay 2 --connect-timeout 15 -o "$dest" "$url"
+}
+
+download_or_fail() {
+  download "$1" "$2" || fail "Failed to download $1"
 }
 
 if [ -z "$VERSION" ]; then
@@ -128,8 +131,25 @@ as_root() {
 install_macos() {
   have hdiutil || fail "hdiutil is required on macOS"
 
-  asset="Alacritty-${VERSION}.dmg"
-  download "https://github.com/$REPO/releases/download/$VERSION/$asset" "$TMP_DIR/$asset"
+  case "$(uname -m)" in
+    arm64) macos_arch="arm64" ;;
+    x86_64)
+      # Detect Apple Silicon running under Rosetta translation.
+      if [ "$(sysctl -in sysctl.proc_translated 2>/dev/null || true)" = "1" ]; then
+        macos_arch="arm64"
+      else
+        macos_arch="x86_64"
+      fi
+      ;;
+    *) fail "Unsupported macOS architecture: $(uname -m)" ;;
+  esac
+
+  asset="Alacritty-${VERSION}-macos-${macos_arch}.dmg"
+  if ! download "https://github.com/$REPO/releases/download/$VERSION/$asset" "$TMP_DIR/$asset"; then
+    # Older releases only provide a single universal DMG.
+    asset="Alacritty-${VERSION}.dmg"
+    download_or_fail "https://github.com/$REPO/releases/download/$VERSION/$asset" "$TMP_DIR/$asset"
+  fi
 
   MOUNT_DIR="$TMP_DIR/mnt"
   mkdir -p "$MOUNT_DIR"
@@ -221,12 +241,12 @@ install_linux() {
 
   if have apt-get && have dpkg; then
     asset="Alacritty-${VERSION}-linux-x86_64.deb"
-    download "https://github.com/$REPO/releases/download/$VERSION/$asset" "$TMP_DIR/$asset"
+    download_or_fail "https://github.com/$REPO/releases/download/$VERSION/$asset" "$TMP_DIR/$asset"
     log "Installing $asset..."
     as_root apt-get install -y "$TMP_DIR/$asset"
   else
     asset="Alacritty-${VERSION}-linux-x86_64"
-    download "https://github.com/$REPO/releases/download/$VERSION/$asset" "$TMP_DIR/$asset"
+    download_or_fail "https://github.com/$REPO/releases/download/$VERSION/$asset" "$TMP_DIR/$asset"
     log "Installing $asset to /usr/local/bin/alacritty..."
     install_linux_binary "$TMP_DIR/$asset"
   fi

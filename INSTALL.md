@@ -22,15 +22,16 @@ curl -fsSL https://raw.githubusercontent.com/KevinYouu/alacritty/main/install.sh
 
 The installer downloads release assets from this repository:
 
-- macOS: `Alacritty-<tag>.dmg`, installed to `/Applications/Alacritty.app`.
-  Set `ALACRITTY_APP_DIR` to install elsewhere.
+- macOS: `Alacritty-<tag>-macos-arm64.dmg` on Apple Silicon or
+  `Alacritty-<tag>-macos-x86_64.dmg` on Intel, installed to
+  `/Applications/Alacritty.app`. Set `ALACRITTY_APP_DIR` to install elsewhere.
 - Linux (x86_64): `Alacritty-<tag>-linux-x86_64.deb` on Debian/Ubuntu (via
   `apt-get`), or the standalone `Alacritty-<tag>-linux-x86_64` binary installed
   to `/usr/local/bin/alacritty` on other distributions. Prebuilt Linux builds
   require glibc 2.35 or newer; musl-based distributions must build from source.
 
-For Windows, download and run `Alacritty-<tag>-x64-installer.msi` or
-`Alacritty-<tag>-arm64-installer.msi` from the releases page.
+For Windows, download and run `Alacritty-<tag>-x64-installer.msi` from the
+releases page.
 
 ## Build and install from this checkout
 

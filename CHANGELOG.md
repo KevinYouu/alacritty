@@ -12,6 +12,8 @@ Notable changes to the `alacritty_terminal` crate are documented in its
 
 ### Packaging
 
+- Split macOS installers into separate `arm64` and `x86_64` DMGs and publish GitHub releases automatically
+- Removed Windows ARM64 installers
 - Fixed `alacritty-escapes(7)` manpage missing from macOS install
 - Added the `Open Alacritty here` entry to the right-click context menu for folders on Windows
 

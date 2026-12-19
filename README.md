@@ -59,14 +59,15 @@ curl -fsSL https://raw.githubusercontent.com/KevinYouu/alacritty/main/install.sh
   ALACRITTY_VERSION=v0.1.5 sh
 ```
 
-The script installs the universal `Alacritty-<tag>.dmg` into
-`/Applications/Alacritty.app` on macOS. On Debian/Ubuntu it installs the
+The script installs the `Alacritty-<tag>-macos-arm64.dmg` or
+`Alacritty-<tag>-macos-x86_64.dmg` into `/Applications/Alacritty.app` on macOS.
+On Debian/Ubuntu it installs the
 `Alacritty-<tag>-linux-x86_64.deb` package; other Linux distributions install
 the standalone `Alacritty-<tag>-linux-x86_64` binary to
 `/usr/local/bin/alacritty`. Linux release builds require glibc 2.35 or newer;
 musl-based distributions must build from source.
 
-Windows users can download and run the `x64` or `arm64` MSI installer from the
+Windows users can download and run the `x64` MSI installer from the
 [releases page](https://github.com/KevinYouu/alacritty/releases).
 
 ### Manual installation

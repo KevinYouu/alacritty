@@ -12,34 +12,55 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  draft-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [ -z "$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+            --jq ".[] | select(.tag_name == \"$TAG\") | .id")" ]; then
+            gh release create "$TAG" --draft --title "$TAG" --generate-notes \
+              --repo "$GITHUB_REPOSITORY"
+          fi
+
   macos:
-    runs-on: macos-latest
+    needs: draft-release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            arch: x86_64
+          - runner: macos-latest
+            target: aarch64-apple-darwin
+            arch: arm64
+
+    runs-on: ${{ matrix.runner }}
 
     steps:
       - uses: actions/checkout@v4
       - name: Install dependencies
         run: brew install scdoc
       - name: Install targets
-        run: rustup update && rustup target add aarch64-apple-darwin && rustup target add x86_64-apple-darwin
+        run: rustup target add ${{ matrix.target }}
       - name: Test
-        run: cargo test --release --target=x86_64-apple-darwin
-      - name: Make universal DMG
-        run: make dmg-universal
+        run: cargo test --release --target=${{ matrix.target }}
+      - name: Make DMG
+        run: make dmg MACOS_TARGET=${{ matrix.target }}
       - name: Upload DMG
         run: |
-          mv ./target/release/osx/Alacritty.dmg ./Alacritty-${GITHUB_REF_NAME}.dmg
-          ./.github/workflows/upload_asset.sh ./Alacritty-${GITHUB_REF_NAME}.dmg "$GITHUB_TOKEN"
+          mv ./target/release/osx/Alacritty.dmg \
+            ./Alacritty-${GITHUB_REF_NAME}-macos-${{ matrix.arch }}.dmg
+          ./.github/workflows/upload_asset.sh \
+            ./Alacritty-${GITHUB_REF_NAME}-macos-${{ matrix.arch }}.dmg "$GITHUB_TOKEN"
 
   windows:
-    strategy:
-      matrix:
-        include:
-          - os: windows-latest
-            arch: x64
-          - os: windows-11-arm
-            arch: arm64
-
-    runs-on: ${{ matrix.os }}
+    needs: draft-release
+    runs-on: windows-latest
 
     defaults:
       run:
@@ -53,22 +74,23 @@ jobs:
         run: cargo build --release
       - name: Upload portable executable
         run: |
-          cp ./target/release/alacritty.exe ./Alacritty-${GITHUB_REF_NAME}-${{ matrix.arch }}-portable.exe
+          cp ./target/release/alacritty.exe ./Alacritty-${GITHUB_REF_NAME}-x64-portable.exe
           ./.github/workflows/upload_asset.sh \
-            ./Alacritty-${GITHUB_REF_NAME}-${{ matrix.arch }}-portable.exe "$GITHUB_TOKEN"
+            ./Alacritty-${GITHUB_REF_NAME}-x64-portable.exe "$GITHUB_TOKEN"
       - name: Install WiX
         run: dotnet tool install --global wix --version 4.0.5
       - name: Create msi installer
         run: |
           wix extension add WixToolset.UI.wixext/4.0.5 WixToolset.Util.wixext/4.0.5
-          wix build -arch "${{ matrix.arch }}" -ext WixToolset.UI.wixext -ext WixToolset.Util.wixext \
-          -out "./Alacritty-${GITHUB_REF_NAME}-${{ matrix.arch }}-installer.msi" "alacritty/windows/wix/alacritty.wxs"
+          wix build -arch x64 -ext WixToolset.UI.wixext -ext WixToolset.Util.wixext \
+            -out "./Alacritty-${GITHUB_REF_NAME}-x64-installer.msi" "alacritty/windows/wix/alacritty.wxs"
       - name: Upload msi installer
         run: |
           ./.github/workflows/upload_asset.sh \
-            ./Alacritty-${GITHUB_REF_NAME}-${{ matrix.arch }}-installer.msi "$GITHUB_TOKEN"
+            ./Alacritty-${GITHUB_REF_NAME}-x64-installer.msi "$GITHUB_TOKEN"
 
   linux:
+    needs: draft-release
     # Build against an older glibc so released binaries run on more distributions.
     runs-on: ubuntu-22.04
 
@@ -90,3 +112,14 @@ jobs:
           for asset in target/package/*; do
             ./.github/workflows/upload_asset.sh "$asset" "$GITHUB_TOKEN"
           done
+
+  publish:
+    needs: [macos, windows, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release edit "$GITHUB_REF_NAME" --draft=false --latest \
+            --repo "$GITHUB_REPOSITORY"
