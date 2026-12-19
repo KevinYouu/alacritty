@@ -395,6 +395,15 @@ impl WindowContext {
             &self.config,
             &mut self.search_state,
         );
+
+        // Keep rendering scrollbar animations until they settle.
+        if !self.display.scrollbar_animation_complete() {
+            if self.display.window.has_frame {
+                self.display.window.request_redraw();
+            } else {
+                self.dirty = true;
+            }
+        }
     }
 
     /// Process events for this terminal window.

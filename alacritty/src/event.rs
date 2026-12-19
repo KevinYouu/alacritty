@@ -449,6 +449,15 @@ impl ApplicationHandler<Event> for Processor {
                     event_loop.exit();
                 }
             },
+            // Wake the window when the scrollbar visibility hold ends.
+            (EventType::ScrollbarFade, Some(window_id)) => {
+                if let Some(window_context) = self.windows.get_mut(window_id) {
+                    window_context.dirty = true;
+                    if window_context.display.window.has_frame {
+                        window_context.display.window.request_redraw();
+                    }
+                }
+            },
             // NOTE: This event bypasses batching to minimize input latency.
             (EventType::Frame, Some(window_id)) => {
                 if let Some(window_context) = self.windows.get_mut(window_id) {
@@ -565,6 +574,7 @@ pub enum EventType {
     SearchNext,
     #[cfg(unix)]
     Shutdown,
+    ScrollbarFade,
     Frame,
 }
 
@@ -721,6 +731,9 @@ impl<'a, N: Notify + 'a, T: EventListener> input::ActionContext<T> for ActionCon
         self.terminal.scroll_display(scroll);
 
         let lines_changed = old_offset - self.terminal.grid().display_offset() as i32;
+        if lines_changed != 0 {
+            self.display.note_scrollbar_activity();
+        }
 
         // Keep track of manual display offset changes during search.
         if self.search_active() {
@@ -1955,6 +1968,7 @@ impl input::Processor<EventProxy, ActionContext<'_, Notifier, EventProxy>> {
                 EventType::Message(_)
                 | EventType::ConfigReload(_)
                 | EventType::CreateWindow(_)
+                | EventType::ScrollbarFade
                 | EventType::Frame => (),
             },
             WinitEvent::WindowEvent { event, .. } => {
@@ -2040,7 +2054,7 @@ impl input::Processor<EventProxy, ActionContext<'_, Notifier, EventProxy>> {
                         // Keep the track visible while a drag is still in progress.
                         let track_visible = self.ctx.mouse.scrollbar_dragging.is_some();
                         let track_changed =
-                            self.ctx.display.set_scrollbar_track_visible(track_visible);
+                            self.ctx.display.set_scrollbar_interaction(track_visible);
                         if hover_changed || track_changed {
                             *self.ctx.dirty = true;
                         }

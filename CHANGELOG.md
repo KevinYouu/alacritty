@@ -17,6 +17,7 @@ Notable changes to the `alacritty_terminal` crate are documented in its
 
 ### Added
 
+- Animated overlay scrollbar with fade, hover expansion and smooth thumb motion
 - macOS window menu and associated key bindings
 
 ### Fixed

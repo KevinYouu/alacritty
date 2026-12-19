@@ -42,7 +42,7 @@ use crate::config::{
     Action, BindingMode, MouseAction, MouseEvent, SearchAction, UiConfig, ViAction,
 };
 use crate::display::hint::HintMatch;
-use crate::display::scrollbar::{self, ScrollbarDrag, ScrollbarGeometry};
+use crate::display::scrollbar::{self, ScrollbarGeometry};
 use crate::display::window::{ImeInhibitor, Window};
 use crate::display::{Display, SizeInfo};
 use crate::event::{
@@ -487,18 +487,16 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
             mouse.scrollbar_scroll = 0.;
         }
 
-        if changed {
-            let track_visible = hovered || self.ctx.mouse().scrollbar_dragging.is_some();
-            if self.ctx.display().set_scrollbar_track_visible(track_visible) {
-                self.ctx.mark_dirty();
-            }
+        let interaction = hovered || self.ctx.mouse().scrollbar_dragging.is_some();
+        if self.ctx.display().set_scrollbar_interaction(interaction) {
+            self.ctx.mark_dirty();
         }
 
         changed
     }
 
-    fn set_scrollbar_track_visible(&mut self, visible: bool) {
-        if self.ctx.display().set_scrollbar_track_visible(visible) {
+    fn set_scrollbar_interaction(&mut self, interaction: bool) {
+        if self.ctx.display().set_scrollbar_interaction(interaction) {
             self.ctx.mark_dirty();
         }
     }
@@ -533,20 +531,20 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
         mouse.click_state = ClickState::None;
         mouse.block_hint_launcher = true;
 
-        let grab_offset = if geometry.thumb_contains(x, y) {
-            geometry.grab_offset(y)
-        } else {
-            geometry.track_grab_offset()
-        };
-        let target = geometry.target_offset(y, grab_offset);
+        // Match clicks against the rendered thumb, which may still be easing toward its target.
+        let rendered_thumb = self.ctx.display().scrollbar_rendered_thumb(&geometry);
+        let (drag, jump) = geometry.drag_start(rendered_thumb, x, y);
 
         let mouse = self.ctx.mouse_mut();
-        mouse.scrollbar_dragging = Some(ScrollbarDrag { grab_offset });
+        mouse.scrollbar_dragging = Some(drag);
         mouse.scrollbar_scroll = 0.;
+        self.ctx.display().set_scrollbar_dragging(true);
 
-        self.scrollbar_scroll_to(target);
+        if jump {
+            self.scrollbar_scroll_to(drag.start_offset);
+        }
         self.set_scrollbar_hover(true);
-        self.set_scrollbar_track_visible(true);
+        self.set_scrollbar_interaction(true);
         self.ctx.window().set_mouse_cursor(CursorIcon::Default);
         self.ctx.mark_dirty();
         true
@@ -559,13 +557,14 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
         let y = self.ctx.mouse().y;
         let Some(geometry) = self.scrollbar_geometry() else {
             self.ctx.mouse_mut().scrollbar_dragging = None;
+            self.ctx.display().set_scrollbar_dragging(false);
             self.set_scrollbar_hover(false);
-            self.set_scrollbar_track_visible(false);
+            self.set_scrollbar_interaction(false);
             self.ctx.mark_dirty();
             return false;
         };
 
-        let target = geometry.target_offset(y, drag.grab_offset);
+        let target = geometry.offset_for_drag(y, drag);
         self.scrollbar_scroll_to(target);
         self.ctx.window().set_mouse_cursor(CursorIcon::Default);
         true
@@ -574,10 +573,11 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
     fn finish_scrollbar_drag(&mut self) {
         self.ctx.mouse_mut().scrollbar_dragging = None;
         self.ctx.mouse_mut().scrollbar_scroll = 0.;
+        self.ctx.display().set_scrollbar_dragging(false);
 
         let hovered = self.scrollbar_hovered();
         self.set_scrollbar_hover(hovered);
-        self.set_scrollbar_track_visible(hovered);
+        self.set_scrollbar_interaction(hovered);
 
         let cursor = self.cursor_state();
         self.ctx.window().set_mouse_cursor(cursor);
@@ -587,9 +587,10 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
     fn cancel_scrollbar_drag(&mut self) {
         if self.ctx.mouse_mut().scrollbar_dragging.take().is_some() {
             self.ctx.mouse_mut().scrollbar_scroll = 0.;
+            self.ctx.display().set_scrollbar_dragging(false);
             let hovered = self.scrollbar_hovered();
             self.set_scrollbar_hover(hovered);
-            self.set_scrollbar_track_visible(hovered);
+            self.set_scrollbar_interaction(hovered);
             self.ctx.mark_dirty();
         }
     }
@@ -1060,7 +1061,7 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
             self.ctx.mouse_mut().scrollbar_hovered = false;
             self.ctx.mouse_mut().scrollbar_scroll = 0.;
             if scrollbar_active {
-                self.set_scrollbar_track_visible(false);
+                self.set_scrollbar_interaction(false);
             }
             if hover_changed {
                 self.ctx.mark_dirty();

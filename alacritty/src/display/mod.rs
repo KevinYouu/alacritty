@@ -49,7 +49,9 @@ use crate::display::cursor::IntoRects;
 use crate::display::damage::{DamageTracker, damage_y_to_viewport_y};
 use crate::display::hint::{HintMatch, HintState};
 use crate::display::meter::Meter;
-use crate::display::scrollbar::{ScrollbarGeometry, ScrollbarRect, ScrollbarVisual};
+use crate::display::scrollbar::{
+    ScrollbarAnimation, ScrollbarGeometry, ScrollbarRect, ScrollbarVisual,
+};
 use crate::display::window::Window;
 use crate::event::{Event, EventType, Mouse, SearchState};
 use crate::message_bar::{MessageBuffer, MessageType};
@@ -88,6 +90,22 @@ fn scrollbar_damage_bounds(rect: ScrollbarRect) -> (i32, i32, i32, i32) {
     let right = (rect.x + rect.width).ceil() as i32;
     let bottom = (rect.y + rect.height).ceil() as i32;
     (left, top, right - left, bottom - top)
+}
+
+/// Add a rounded scrollbar pill to the frame's rectangle list.
+fn push_scrollbar_rect(rects: &mut Vec<RenderRect>, rect: ScrollbarRect, color: Rgb, alpha: f32) {
+    let mut segments = Vec::new();
+    scrollbar::pill_segments(rect, &mut segments);
+    for segment in segments {
+        rects.push(RenderRect::new(
+            segment.x,
+            segment.y,
+            segment.width,
+            segment.height,
+            color,
+            alpha,
+        ));
+    }
 }
 
 #[derive(Debug)]
@@ -396,8 +414,8 @@ pub struct Display {
     /// Font size used by the window.
     pub font_size: FontSize,
 
-    /// Whether the scrollbar track should currently be shown.
-    scrollbar_track_visible: bool,
+    /// Animated presentation state of the scrollbar.
+    scrollbar: ScrollbarAnimation,
 
     /// Scrollbar rectangles drawn in the previous frame.
     last_scrollbar_visual: Option<ScrollbarVisual>,
@@ -554,7 +572,7 @@ impl Display {
             hint_mouse_point: Default::default(),
             pending_update: Default::default(),
             cursor_hidden: Default::default(),
-            scrollbar_track_visible: Default::default(),
+            scrollbar: ScrollbarAnimation::default(),
             last_scrollbar_visual: Default::default(),
             meter: Default::default(),
             ime: Default::default(),
@@ -988,9 +1006,7 @@ impl Display {
         }
 
         // Draw the scrollbar above terminal content, but below the message bar.
-        let scrollbar_visual = scrollbar_geometry
-            .as_ref()
-            .map(|geometry| geometry.visual(self.scrollbar_track_visible));
+        let scrollbar_visual = self.scrollbar.update(Instant::now(), scrollbar_geometry.as_ref());
         if self.last_scrollbar_visual != scrollbar_visual {
             for visual in [self.last_scrollbar_visual, scrollbar_visual].into_iter().flatten() {
                 for rect in visual.track.into_iter().chain(Some(visual.thumb)) {
@@ -1003,17 +1019,9 @@ impl Display {
         if let Some(visual) = scrollbar_visual {
             let color = config.colors.primary.foreground;
             if let Some(track) = visual.track {
-                rects.push(RenderRect::new(
-                    track.x,
-                    track.y,
-                    track.width,
-                    track.height,
-                    color,
-                    0.2,
-                ));
+                push_scrollbar_rect(&mut rects, track, color, visual.track_alpha);
             }
-            let thumb = visual.thumb;
-            rects.push(RenderRect::new(thumb.x, thumb.y, thumb.width, thumb.height, color, 0.55));
+            push_scrollbar_rect(&mut rects, visual.thumb, color, visual.thumb_alpha);
         }
 
         if let Some(message) = message_buffer.message() {
@@ -1092,6 +1100,8 @@ impl Display {
             self.renderer.finish();
         }
 
+        self.schedule_scrollbar_fade(scheduler);
+
         // XXX: Request the new frame after swapping buffers, so the
         // time to finish OpenGL operations is accounted for in the timeout.
         if !matches!(self.raw_window_handle, RawWindowHandle::Wayland(_)) {
@@ -1101,11 +1111,47 @@ impl Display {
         self.damage_tracker.swap_damage();
     }
 
-    /// Update whether the scrollbar track is shown and return whether this changed.
-    pub fn set_scrollbar_track_visible(&mut self, visible: bool) -> bool {
-        let changed = self.scrollbar_track_visible != visible;
-        self.scrollbar_track_visible = visible;
-        changed
+    /// Update whether the scrollbar is hovered or dragged and return whether this changed.
+    pub fn set_scrollbar_interaction(&mut self, interaction: bool) -> bool {
+        self.scrollbar.set_interaction(interaction, Instant::now())
+    }
+
+    /// Update whether the scrollbar thumb is currently being dragged.
+    pub fn set_scrollbar_dragging(&mut self, dragging: bool) {
+        self.scrollbar.set_dragging(dragging);
+    }
+
+    /// Keep the scrollbar visible after user scrolling.
+    pub fn note_scrollbar_activity(&mut self) {
+        self.scrollbar.note_activity(Instant::now());
+    }
+
+    /// Check whether the scrollbar animation still needs another frame.
+    pub fn scrollbar_animation_complete(&self) -> bool {
+        !self.scrollbar.is_animating(Instant::now())
+    }
+
+    /// Current animated thumb bounds for pointer interaction.
+    pub fn scrollbar_rendered_thumb(&self, geometry: &ScrollbarGeometry) -> Option<ScrollbarRect> {
+        self.scrollbar.rendered_thumb(geometry)
+    }
+
+    /// Schedule a one-shot redraw for the end of the scrollbar's visibility hold.
+    fn schedule_scrollbar_fade(&mut self, scheduler: &mut Scheduler) {
+        let window_id = self.window.id();
+        let timer_id = TimerId::new(Topic::ScrollbarFade, window_id);
+        scheduler.unschedule(timer_id);
+
+        let now = Instant::now();
+        if self.scrollbar.is_animating(now) {
+            return;
+        }
+        let Some(deadline) = self.scrollbar.fade_deadline(now) else {
+            return;
+        };
+
+        let event = Event::new(EventType::ScrollbarFade, window_id);
+        scheduler.schedule(event, deadline.saturating_duration_since(now), false, timer_id);
     }
 
     /// Update to a new configuration.
