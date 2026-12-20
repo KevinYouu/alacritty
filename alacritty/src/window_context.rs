@@ -8,7 +8,7 @@ use std::mem;
 use std::os::unix::io::{AsRawFd, RawFd};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use glutin::config::Config as GlutinConfig;
 use glutin::display::GetGlDisplay;
@@ -36,13 +36,17 @@ use crate::config::UiConfig;
 use crate::display::Display;
 use crate::display::window::Window;
 use crate::event::{
-    ActionContext, Event, EventProxy, InlineSearchState, Mouse, SearchState, TouchPurpose,
+    ActionContext, Event, EventProxy, EventType, InlineSearchState, Mouse, SearchState,
+    TouchPurpose,
 };
 #[cfg(unix)]
 use crate::logging::LOG_TARGET_IPC_CONFIG;
 use crate::message_bar::MessageBuffer;
-use crate::scheduler::Scheduler;
+use crate::scheduler::{Scheduler, TimerId, Topic};
 use crate::{input, renderer};
+
+/// Delay before releasing GPU resources for an occluded window.
+const GRAPHICS_SUSPEND_DELAY: Duration = Duration::from_secs(30);
 
 /// Event context for one individual Alacritty window.
 pub struct WindowContext {
@@ -97,7 +101,11 @@ impl WindowContext {
             raw_window_handle,
             config.debug.prefer_egl,
         )?;
-        let gl_config = renderer::platform::pick_gl_config(&gl_display, raw_window_handle)?;
+        let gl_config = renderer::platform::pick_gl_config(
+            &gl_display,
+            raw_window_handle,
+            config.window_opacity() >= 1.,
+        )?;
 
         #[cfg(not(windows))]
         let window = Window::new(
@@ -366,7 +374,7 @@ impl WindowContext {
     pub fn draw(&mut self, scheduler: &mut Scheduler) {
         self.display.window.requested_redraw = false;
 
-        if self.occluded {
+        if self.occluded || self.display.is_graphics_suspended() {
             return;
         }
 
@@ -395,15 +403,33 @@ impl WindowContext {
             &self.config,
             &mut self.search_state,
         );
+    }
 
-        // Keep rendering scrollbar animations until they settle.
-        if !self.display.scrollbar_animation_complete() {
+    /// Handle an occlusion state change for this window.
+    pub fn handle_occlusion(&mut self, occluded: bool, scheduler: &mut Scheduler) {
+        self.occluded = occluded;
+
+        let window_id = self.display.window.id();
+        let timer_id = TimerId::new(Topic::GraphicsSuspend, window_id);
+        scheduler.unschedule(timer_id);
+
+        if occluded {
+            let event = Event::new(EventType::GraphicsSuspend, window_id);
+            scheduler.schedule(event, GRAPHICS_SUSPEND_DELAY, false, timer_id);
+        } else {
+            if self.display.is_graphics_suspended() {
+                self.display.resume_graphics();
+            }
+            self.dirty = true;
             if self.display.window.has_frame {
                 self.display.window.request_redraw();
-            } else {
-                self.dirty = true;
             }
         }
+    }
+
+    /// Check whether the window is currently occluded.
+    pub fn is_occluded(&self) -> bool {
+        self.occluded
     }
 
     /// Process events for this terminal window.
@@ -447,7 +473,6 @@ impl WindowContext {
             mouse: &mut self.mouse,
             touch: &mut self.touch,
             dirty: &mut self.dirty,
-            occluded: &mut self.occluded,
             terminal: &mut terminal,
             #[cfg(not(windows))]
             master_fd: self.master_fd,

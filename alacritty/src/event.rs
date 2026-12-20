@@ -276,6 +276,11 @@ impl ApplicationHandler<Event> for Processor {
             None => return,
         };
 
+        if let WindowEvent::Occluded(occluded) = &event {
+            window_context.handle_occlusion(*occluded, &mut self.scheduler);
+            return;
+        }
+
         let is_redraw = matches!(event, WindowEvent::RedrawRequested);
 
         window_context.handle_event(
@@ -458,6 +463,27 @@ impl ApplicationHandler<Event> for Processor {
                     }
                 }
             },
+            // Draw the next scrollbar animation frame.
+            (EventType::ScrollbarAnimation, Some(window_id)) => {
+                if let Some(window_context) = self.windows.get_mut(window_id) {
+                    if !window_context.is_occluded()
+                        && !window_context.display.is_graphics_suspended()
+                    {
+                        window_context.dirty = true;
+                        if window_context.display.window.has_frame {
+                            window_context.display.window.request_redraw();
+                        }
+                    }
+                }
+            },
+            // Release GPU resources for windows that remain occluded.
+            (EventType::GraphicsSuspend, Some(window_id)) => {
+                if let Some(window_context) = self.windows.get_mut(window_id) {
+                    if window_context.is_occluded() {
+                        window_context.display.suspend_graphics();
+                    }
+                }
+            },
             // NOTE: This event bypasses batching to minimize input latency.
             (EventType::Frame, Some(window_id)) => {
                 if let Some(window_context) = self.windows.get_mut(window_id) {
@@ -575,6 +601,8 @@ pub enum EventType {
     #[cfg(unix)]
     Shutdown,
     ScrollbarFade,
+    ScrollbarAnimation,
+    GraphicsSuspend,
     Frame,
 }
 
@@ -699,7 +727,6 @@ pub struct ActionContext<'a, N, T> {
     pub search_state: &'a mut SearchState,
     pub inline_search_state: &'a mut InlineSearchState,
     pub dirty: &'a mut bool,
-    pub occluded: &'a mut bool,
     pub preserve_title: bool,
     #[cfg(not(windows))]
     pub master_fd: RawFd,
@@ -1969,6 +1996,8 @@ impl input::Processor<EventProxy, ActionContext<'_, Notifier, EventProxy>> {
                 | EventType::ConfigReload(_)
                 | EventType::CreateWindow(_)
                 | EventType::ScrollbarFade
+                | EventType::ScrollbarAnimation
+                | EventType::GraphicsSuspend
                 | EventType::Frame => (),
             },
             WinitEvent::WindowEvent { event, .. } => {
@@ -2037,9 +2066,6 @@ impl input::Processor<EventProxy, ActionContext<'_, Notifier, EventProxy>> {
                         // Ensure IME is disabled while unfocused.
                         self.ctx.window().set_ime_inhibitor(ImeInhibitor::FOCUS, !is_focused);
                     },
-                    WindowEvent::Occluded(occluded) => {
-                        *self.ctx.occluded = occluded;
-                    },
                     WindowEvent::DroppedFile(path) => {
                         let path: String = path.to_string_lossy().into();
                         self.ctx.paste(&(path + " "), true);
@@ -2102,6 +2128,7 @@ impl input::Processor<EventProxy, ActionContext<'_, Notifier, EventProxy>> {
                     | WindowEvent::Destroyed
                     | WindowEvent::ThemeChanged(_)
                     | WindowEvent::HoveredFile(_)
+                    | WindowEvent::Occluded(_)
                     | WindowEvent::RedrawRequested
                     | WindowEvent::Moved(_) => (),
                 }

@@ -136,6 +136,13 @@ This section documents the *[window]* table of the configuration file.
 
 	Default: _1.0_
 
+*maximum_fps* = _<integer>_
+
+	Maximum number of frames per second the terminal will render. A value of
+	_0_ disables the limit and uses the display refresh rate.
+
+	Default: _60_
+
 *blur* = _true_ | _false_ # _(works on macOS/KDE Wayland)_
 
 	Request compositor to blur content behind transparent windows.

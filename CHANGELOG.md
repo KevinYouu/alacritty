@@ -22,6 +22,13 @@ Notable changes to the `alacritty_terminal` crate are documented in its
 
 - Animated overlay scrollbar with fade, hover expansion and smooth thumb motion
 - macOS window menu and associated key bindings
+- `window.maximum_fps` configuration option to limit the rendering framerate
+
+### Changed
+
+- Limit rendering to 60 FPS by default to reduce GPU usage
+- Release GPU resources for windows that remain occluded
+- Avoid transparent GL surface compositing for opaque windows on macOS
 
 ### Fixed
 

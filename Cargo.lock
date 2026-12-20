@@ -39,6 +39,7 @@ dependencies = [
  "alacritty_config_derive",
  "alacritty_terminal",
  "bitflags 2.9.4",
+ "cgl",
  "clap",
  "clap_complete",
  "copypasta",

@@ -29,6 +29,8 @@ pub enum Topic {
     BlinkCursor,
     BlinkTimeout,
     ScrollbarFade,
+    ScrollbarAnimation,
+    GraphicsSuspend,
     Frame,
 }
 

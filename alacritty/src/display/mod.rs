@@ -8,7 +8,7 @@ use std::num::NonZeroU32;
 use std::ops::Deref;
 use std::time::{Duration, Instant};
 
-use glutin::config::GetGlConfig;
+use glutin::config::{Config as GlutinConfig, GetGlConfig};
 use glutin::context::{NotCurrentContext, PossiblyCurrentContext};
 use glutin::display::GetGlDisplay;
 use glutin::error::ErrorKind;
@@ -423,6 +423,18 @@ pub struct Display {
     // Mouse point position when highlighting hints.
     hint_mouse_point: Option<Point>,
 
+    /// Maximum rendering framerate, with zero disabling the limit.
+    maximum_fps: u16,
+
+    /// Whether the GL surface is currently opaque.
+    surface_opaque: bool,
+
+    /// Whether GPU resources are released while the window is occluded.
+    graphics_suspended: bool,
+
+    /// GL config used to recreate the context, surface and renderer.
+    gl_config: GlutinConfig,
+
     renderer: ManuallyDrop<Renderer>,
     renderer_preference: Option<RendererPreference>,
 
@@ -442,6 +454,7 @@ impl Display {
         _tabbed: bool,
     ) -> Result<Display, Error> {
         let raw_window_handle = window.raw_window_handle();
+        let gl_config = gl_context.config();
 
         let scale_factor = window.scale_factor as f32;
         let rasterizer = Rasterizer::new()?;
@@ -469,6 +482,9 @@ impl Display {
 
         // Make the context current.
         let context = gl_context.make_current(&surface)?;
+
+        let surface_opaque = config.window_opacity() >= 1.;
+        platform::set_surface_opacity(&context, surface_opaque);
 
         // Create renderer.
         let mut renderer = Renderer::new(&context, config.debug.renderer)?;
@@ -557,6 +573,10 @@ impl Display {
             surface: ManuallyDrop::new(surface),
             colors: List::from(&config.colors),
             frame_timer: FrameTimer::new(),
+            maximum_fps: config.window.maximum_fps,
+            surface_opaque,
+            graphics_suspended: false,
+            gl_config,
             raw_window_handle,
             damage_tracker,
             glyph_cache,
@@ -585,12 +605,20 @@ impl Display {
     }
 
     pub fn make_not_current(&mut self) {
+        if self.graphics_suspended {
+            return;
+        }
+
         if self.context.is_current() {
             self.context.make_not_current_in_place().expect("failed to disable context");
         }
     }
 
     pub fn make_current(&mut self) {
+        if self.graphics_suspended {
+            return;
+        }
+
         let is_current = self.context.is_current();
 
         // Attempt to make the context current if it's not.
@@ -626,6 +654,7 @@ impl Display {
         let context = context.treat_as_possibly_current();
         self.context = ManuallyDrop::new(context);
         self.context.make_current(&self.surface).expect("failed to reativate context after reset.");
+        platform::set_surface_opacity(&self.context, self.surface_opaque);
 
         // Recreate renderer.
         let renderer = Renderer::new(&self.context, self.renderer_preference)
@@ -639,6 +668,70 @@ impl Display {
         self.damage_tracker.frame().mark_fully_damaged();
 
         debug!("Recovered window {:?} from gpu reset", self.window.id());
+    }
+
+    /// Check whether GPU resources are currently suspended.
+    pub fn is_graphics_suspended(&self) -> bool {
+        self.graphics_suspended
+    }
+
+    /// Release GPU resources while the window is occluded.
+    pub fn suspend_graphics(&mut self) {
+        if self.graphics_suspended {
+            return;
+        }
+
+        // Switch OpenGL context before dropping, otherwise objects (like programs) from other
+        // contexts might be deleted when dropping renderer.
+        self.make_current();
+        unsafe {
+            ManuallyDrop::drop(&mut self.renderer);
+            ManuallyDrop::drop(&mut self.context);
+            ManuallyDrop::drop(&mut self.surface);
+        }
+
+        self.graphics_suspended = true;
+        info!("Suspended GPU resources for window {:?}", self.window.id());
+    }
+
+    /// Recreate GPU resources after an occluded window becomes visible.
+    pub fn resume_graphics(&mut self) {
+        if !self.graphics_suspended {
+            return;
+        }
+
+        let gl_display = self.gl_config.display();
+        let gl_context =
+            platform::create_gl_context(&gl_display, &self.gl_config, Some(self.raw_window_handle))
+                .expect("failed to recreate context after suspension.");
+
+        let size = self.window.inner_size();
+        let size = PhysicalSize::new(size.width.max(1), size.height.max(1));
+        let surface = platform::create_gl_surface(&gl_context, size, self.raw_window_handle)
+            .expect("failed to recreate surface after suspension.");
+        let context = gl_context
+            .make_current(&surface)
+            .expect("failed to reactivate context after suspension.");
+        let renderer = Renderer::new(&context, self.renderer_preference)
+            .expect("failed to recreate renderer after suspension.");
+
+        // Disable vsync.
+        if let Err(err) = surface.set_swap_interval(&context, SwapInterval::DontWait) {
+            info!("Failed to disable vsync: {err}");
+        }
+
+        platform::set_surface_opacity(&context, self.surface_opaque);
+
+        self.context = ManuallyDrop::new(context);
+        self.surface = ManuallyDrop::new(surface);
+        self.renderer = ManuallyDrop::new(renderer);
+        self.graphics_suspended = false;
+
+        self.renderer.resize(&self.size_info);
+        self.reset_glyph_cache();
+        self.damage_tracker.frame().mark_fully_damaged();
+
+        info!("Resumed GPU resources for window {:?}", self.window.id());
     }
 
     fn swap_buffers(&self) {
@@ -779,6 +872,10 @@ impl Display {
     //
     /// Update the state of the renderer.
     pub fn process_renderer_update(&mut self) {
+        if self.graphics_suspended {
+            return;
+        }
+
         let renderer_update = match self.pending_renderer_update.take() {
             Some(renderer_update) => renderer_update,
             _ => return,
@@ -817,6 +914,10 @@ impl Display {
         config: &UiConfig,
         search_state: &mut SearchState,
     ) {
+        if self.graphics_suspended {
+            return;
+        }
+
         // Collect renderable content before the terminal is dropped.
         let mut content = RenderableContent::new(config, self, &terminal, search_state);
         let mut grid_cells = Vec::new();
@@ -1101,10 +1202,15 @@ impl Display {
         }
 
         self.schedule_scrollbar_fade(scheduler);
+        self.schedule_scrollbar_animation(scheduler);
 
         // XXX: Request the new frame after swapping buffers, so the
         // time to finish OpenGL operations is accounted for in the timeout.
-        if !matches!(self.raw_window_handle, RawWindowHandle::Wayland(_)) {
+        //
+        // Wayland already paces presentation through frame callbacks, so only add the scheduler
+        // timer there when a framerate limit is configured.
+        let is_wayland = matches!(self.raw_window_handle, RawWindowHandle::Wayland(_));
+        if !is_wayland || self.maximum_fps != 0 {
             self.request_frame(scheduler);
         }
 
@@ -1124,11 +1230,6 @@ impl Display {
     /// Keep the scrollbar visible after user scrolling.
     pub fn note_scrollbar_activity(&mut self) {
         self.scrollbar.note_activity(Instant::now());
-    }
-
-    /// Check whether the scrollbar animation still needs another frame.
-    pub fn scrollbar_animation_complete(&self) -> bool {
-        !self.scrollbar.is_animating(Instant::now())
     }
 
     /// Current animated thumb bounds for pointer interaction.
@@ -1154,11 +1255,35 @@ impl Display {
         scheduler.schedule(event, deadline.saturating_duration_since(now), false, timer_id);
     }
 
+    /// Schedule the next scrollbar animation frame.
+    fn schedule_scrollbar_animation(&mut self, scheduler: &mut Scheduler) {
+        let window_id = self.window.id();
+        let timer_id = TimerId::new(Topic::ScrollbarAnimation, window_id);
+        scheduler.unschedule(timer_id);
+
+        if !self.scrollbar.is_animating(Instant::now()) {
+            return;
+        }
+
+        let event = Event::new(EventType::ScrollbarAnimation, window_id);
+        scheduler.schedule(event, scrollbar::ANIMATION_FRAME_INTERVAL, false, timer_id);
+    }
+
     /// Update to a new configuration.
     pub fn update_config(&mut self, config: &UiConfig) {
         self.damage_tracker.debug = config.debug.highlight_damage;
         self.visual_bell.update_config(&config.bell);
         self.colors = List::from(&config.colors);
+        self.maximum_fps = config.window.maximum_fps;
+
+        let opaque = config.window_opacity() >= 1.;
+        if opaque != self.surface_opaque {
+            self.surface_opaque = opaque;
+            if !self.graphics_suspended {
+                self.make_current();
+                platform::set_surface_opacity(&self.context, opaque);
+            }
+        }
     }
 
     /// Update the mouse/vi mode cursor hint highlighting.
@@ -1559,30 +1684,29 @@ impl Display {
         // Mark that we've used a frame.
         self.window.has_frame = false;
 
-        // Get the display vblank interval.
-        let monitor_vblank_interval = 1_000_000.
-            / self
-                .window
-                .current_monitor()
-                .and_then(|monitor| monitor.refresh_rate_millihertz())
-                .unwrap_or(60_000) as f64;
-
-        // Now convert it to micro seconds.
-        let monitor_vblank_interval =
-            Duration::from_micros((1000. * monitor_vblank_interval) as u64);
-
-        let swap_timeout = self.frame_timer.compute_timeout(monitor_vblank_interval);
+        let refresh_millihertz = self
+            .window
+            .current_monitor()
+            .and_then(|monitor| monitor.refresh_rate_millihertz())
+            .unwrap_or(60_000);
+        let refresh_interval = frame_interval(refresh_millihertz, self.maximum_fps);
+        let swap_timeout = self.frame_timer.compute_timeout(refresh_interval);
 
         let window_id = self.window.id();
         let timer_id = TimerId::new(Topic::Frame, window_id);
         let event = Event::new(EventType::Frame, window_id);
 
+        scheduler.unschedule(timer_id);
         scheduler.schedule(event, swap_timeout, false, timer_id);
     }
 }
 
 impl Drop for Display {
     fn drop(&mut self) {
+        if self.graphics_suspended {
+            return;
+        }
+
         // Switch OpenGL context before dropping, otherwise objects (like programs) from other
         // contexts might be deleted when dropping renderer.
         self.make_current();
@@ -1592,6 +1716,25 @@ impl Drop for Display {
             ManuallyDrop::drop(&mut self.surface);
         }
     }
+}
+
+/// Calculate the frame interval for the given display refresh rate and framerate limit.
+///
+/// A `maximum_fps` of zero disables the framerate limit.
+fn frame_interval(refresh_millihertz: u32, maximum_fps: u16) -> Duration {
+    let refresh_millihertz = match refresh_millihertz {
+        0 => 60_000,
+        rate => rate,
+    };
+    let monitor_interval =
+        Duration::from_micros((1_000_000_000. / refresh_millihertz as f64) as u64);
+
+    if maximum_fps == 0 {
+        return monitor_interval;
+    }
+
+    let maximum_interval = Duration::from_micros((1_000_000. / maximum_fps as f64) as u64);
+    cmp::max(monitor_interval, maximum_interval)
 }
 
 /// Input method state.
@@ -1754,4 +1897,37 @@ fn window_size(
     let height = (padding.1).mul_add(2., grid_height).floor();
 
     PhysicalSize::new(width as u32, height as u32)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::frame_interval;
+
+    #[test]
+    fn frame_interval_limits_high_refresh_rate_to_60_fps() {
+        assert_eq!(frame_interval(120_000, 60), Duration::from_micros(16_666));
+    }
+
+    #[test]
+    fn frame_interval_follows_matching_refresh_rate() {
+        assert_eq!(frame_interval(120_000, 120), Duration::from_micros(8_333));
+    }
+
+    #[test]
+    fn frame_interval_does_not_exceed_display_refresh_rate() {
+        assert_eq!(frame_interval(60_000, 120), Duration::from_micros(16_666));
+    }
+
+    #[test]
+    fn frame_interval_without_limit_uses_display_refresh_rate() {
+        assert_eq!(frame_interval(120_000, 0), Duration::from_micros(8_333));
+    }
+
+    #[test]
+    fn frame_interval_treats_zero_refresh_rate_as_60_hz() {
+        assert_eq!(frame_interval(0, 60), Duration::from_micros(16_666));
+        assert_eq!(frame_interval(0, 0), Duration::from_micros(16_666));
+    }
 }

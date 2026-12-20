@@ -4,7 +4,8 @@ use std::num::NonZeroU32;
 
 use glutin::config::{ColorBufferType, Config, ConfigTemplateBuilder, GetGlConfig};
 use glutin::context::{
-    ContextApi, ContextAttributesBuilder, GlProfile, NotCurrentContext, Robustness, Version,
+    ContextApi, ContextAttributesBuilder, GlProfile, NotCurrentContext, PossiblyCurrentContext,
+    Robustness, Version,
 };
 use glutin::display::{Display, DisplayApiPreference, DisplayFeatures, GetGlDisplay};
 use glutin::error::Result as GlutinResult;
@@ -51,6 +52,7 @@ pub fn create_gl_display(
 pub fn pick_gl_config(
     gl_display: &Display,
     raw_window_handle: Option<RawWindowHandle>,
+    opaque: bool,
 ) -> Result<Config, String> {
     let mut default_config = ConfigTemplateBuilder::new()
         .with_depth_size(0)
@@ -66,12 +68,22 @@ pub fn pick_gl_config(
         .with_buffer_type(ColorBufferType::Rgb { r_size: 10, g_size: 10, b_size: 10 })
         .with_alpha_size(2);
 
-    let configs = [
-        default_config.clone(),
-        config_10bit.clone(),
-        default_config.with_transparency(false),
-        config_10bit.with_transparency(false),
-    ];
+    let prefer_opaque = opaque && cfg!(target_os = "macos");
+    let configs = if prefer_opaque {
+        [
+            default_config.clone().with_transparency(false),
+            config_10bit.clone().with_transparency(false),
+            default_config,
+            config_10bit,
+        ]
+    } else {
+        [
+            default_config.clone(),
+            config_10bit.clone(),
+            default_config.with_transparency(false),
+            config_10bit.with_transparency(false),
+        ]
+    };
 
     for config in configs {
         let gl_config = unsafe {
@@ -165,4 +177,36 @@ pub fn create_gl_surface(
 
     // Create the GL surface to draw into.
     unsafe { gl_display.create_window_surface(&gl_config, &surface_attributes) }
+}
+
+/// Set whether the GL surface should be rendered as opaque.
+pub fn set_surface_opacity(_context: &PossiblyCurrentContext, _opaque: bool) {
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::c_void;
+
+        use glutin::context::{AsRawContext, RawContext};
+        use objc2::msg_send;
+        use objc2::runtime::AnyObject;
+
+        let RawContext::Cgl(ns_context) = _context.raw_context();
+
+        // SAFETY: `RawContext::Cgl` points to a live `NSOpenGLContext`, which implements
+        // `CGLContextObj`.
+        let cgl_context: *mut c_void =
+            unsafe { msg_send![ns_context.cast::<AnyObject>(), CGLContextObj] };
+        let opacity: cgl::GLint = if _opaque { 1 } else { 0 };
+
+        // SAFETY: `cgl_context` belongs to a live GL context and accepts a single integer
+        // parameter.
+        let result = unsafe {
+            cgl::CGLSetParameter(cgl_context.cast(), cgl::kCGLCPSurfaceOpacity, &opacity)
+        };
+        if result != cgl::kCGLNoError {
+            debug!("Failed to set GL surface opacity: {result}");
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    let _ = _context;
 }

@@ -45,6 +45,9 @@ pub struct WindowConfig {
     /// Background opacity from 0.0 to 1.0.
     pub opacity: Percentage,
 
+    /// Maximum rendering framerate, with zero disabling the limit.
+    pub maximum_fps: u16,
+
     /// Request blur behind the window.
     pub blur: bool,
 
@@ -75,6 +78,7 @@ impl Default for WindowConfig {
             embed: Default::default(),
             padding: Default::default(),
             opacity: Default::default(),
+            maximum_fps: 60,
             position: Default::default(),
             identity: Default::default(),
             dimensions: Default::default(),

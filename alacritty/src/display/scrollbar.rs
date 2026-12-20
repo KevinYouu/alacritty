@@ -26,6 +26,9 @@ const THUMB_TAU: f32 = 0.03;
 /// Longest frame delta used for animation, in seconds.
 const MAX_FRAME_TIME: f32 = 1. / 30.;
 
+/// Interval between scrollbar animation frames.
+pub const ANIMATION_FRAME_INTERVAL: Duration = Duration::from_millis(33);
+
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct ScrollbarRect {
     pub x: f32,
