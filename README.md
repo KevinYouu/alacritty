@@ -2,51 +2,33 @@
     <img width="200" alt="Alacritty Logo" src="https://raw.githubusercontent.com/KevinYouu/alacritty/main/extra/logo/compat/alacritty-macos.png">
 </p>
 
-> This repository is a fork of Alacritty. It includes a custom application icon,
-> an interactive scrollbar, shift-click selection, and an opaque macOS titlebar
-> backdrop.
+<h1 align="center">Alacritty</h1>
 
-<h1 align="center">Alacritty - A fast, cross-platform, OpenGL terminal emulator</h1>
+English | [简体中文](README.zh-CN.md)
 
-<p align="center">
-  <img alt="Alacritty - A fast, cross-platform, OpenGL terminal emulator"
-       src="https://raw.githubusercontent.com/alacritty/alacritty/master/extra/promo/alacritty-readme.png">
-</p>
+## Introduction
 
-## About
+[Alacritty](https://github.com/alacritty/alacritty) is a fast, cross-platform,
+OpenGL terminal emulator for macOS, Linux, BSD and Windows.
 
-Alacritty is a modern terminal emulator that comes with sensible defaults, but
-allows for extensive [configuration](#configuration). By integrating with other
-applications, rather than reimplementing their functionality, it manages to
-provide a flexible set of [features](./docs/features.md) with high performance.
-The supported platforms currently consist of BSD, Linux, macOS and Windows.
+## Fork
 
-The software is considered to be at a **beta** level of readiness; there are
-a few missing features and bugs to be fixed, but it is already used by many as
-a daily driver.
+This repository is a fork of Alacritty with the following additions:
 
-Precompiled installers for this repository are available from the
-[GitHub releases page](https://github.com/KevinYouu/alacritty/releases).
+- Custom macOS-style application icon unified across Linux, macOS, and Windows.
+- Animated overlay scrollbar with fade, hover expansion, smooth thumb motion, track
+  clicking, thumb dragging, and faster wheel scrolling over the scrollbar.
+- Shift-click to extend an existing selection.
+- Opaque macOS titlebar backdrop for transparent windows.
+- Configurable rendering framerate limit via `window.maximum_fps` (`0` disables the
+  limit).
+- GPU resources are released for windows that remain occluded.
 
-Join [`#alacritty`] on libera.chat if you have questions or looking for a quick help.
+## Quick Installation
 
-[`#alacritty`]: https://web.libera.chat/gamja/?channels=#alacritty
+### One-click installer
 
-## Features
-
-You can find an overview over the features available in Alacritty [here](./docs/features.md).
-
-## Further information
-
-- [Announcing Alacritty, a GPU-Accelerated Terminal Emulator](https://jwilm.io/blog/announcing-alacritty/) January 6, 2017
-- [A talk about Alacritty at the Rust Meetup January 2017](https://www.youtube.com/watch?v=qHOdYO3WUTk) January 19, 2017
-- [Alacritty Lands Scrollback, Publishes Benchmarks](https://jwilm.io/blog/alacritty-lands-scrollback/) September 17, 2018
-
-## Installation
-
-### One-click installation
-
-Install the latest release from this repository on macOS or Linux:
+Install the latest release on macOS or Linux:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/KevinYouu/alacritty/main/install.sh | sh
@@ -56,46 +38,38 @@ To install a specific release tag:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/KevinYouu/alacritty/main/install.sh | \
-  ALACRITTY_VERSION=v0.1.5 sh
+  ALACRITTY_VERSION=<tag> sh
 ```
 
-The script installs the `Alacritty-<tag>-macos-arm64.dmg` or
-`Alacritty-<tag>-macos-x86_64.dmg` into `/Applications/Alacritty.app` on macOS.
-On Debian/Ubuntu it installs the
-`Alacritty-<tag>-linux-x86_64.deb` package; other Linux distributions install
-the standalone `Alacritty-<tag>-linux-x86_64` binary to
-`/usr/local/bin/alacritty`. Linux release builds require glibc 2.35 or newer;
-musl-based distributions must build from source.
+The installer downloads the macOS DMG into `/Applications/Alacritty.app`, or the
+Linux `.deb` package or standalone binary. Linux release builds require glibc
+2.35 or newer; musl-based distributions must build from source.
 
-Windows users can download and run the `x64` MSI installer from the
+Windows users can download and run the x64 MSI installer from the
 [releases page](https://github.com/KevinYouu/alacritty/releases).
 
-### Manual installation
+### Build from source
 
-Alacritty can also be installed using package managers on Linux, BSD, macOS,
-and Windows. To build and install from this checkout on macOS, run:
+On macOS, build and install the application bundle directly:
 
 ```sh
 make install-app
 ```
 
-For manual build instructions, see [INSTALL.md](INSTALL.md).
+For other platforms and manual build instructions, see [INSTALL.md](INSTALL.md).
 
-### Requirements
+Requirements:
 
 - At least OpenGL ES 2.0
-- [Windows] ConPTY support (Windows 10 version 1809 or higher)
+- Windows 10 version 1809 or higher with ConPTY support
 
 ## Configuration
 
-You can find the documentation for Alacritty's configuration in `man 5
-alacritty`, or by looking at [the website] if you do not have the manpages
-installed.
+Configuration is documented in `man 5 alacritty` or on the
+[Alacritty website](https://alacritty.org/config-alacritty.html).
 
-[the website]: https://alacritty.org/config-alacritty.html
-
-Alacritty doesn't create the config file for you, but it looks for one in the
-following locations:
+Alacritty does not create a configuration file automatically. It looks for one
+in the following locations:
 
 1. `$XDG_CONFIG_HOME/alacritty/alacritty.toml`
 2. `$XDG_CONFIG_HOME/alacritty.toml`
@@ -103,45 +77,14 @@ following locations:
 4. `$HOME/.alacritty.toml`
 5. `/etc/alacritty/alacritty.toml`
 
-On Windows, the config file will be looked for in:
+On Windows, the configuration file is looked up at:
 
 - `%APPDATA%\alacritty\alacritty.toml`
 
-## Contributing
+## References
 
-A guideline about contributing to Alacritty can be found in the
-[`CONTRIBUTING.md`](CONTRIBUTING.md) file.
-
-## FAQ
-
-**_Is it really the fastest terminal emulator?_**
-
-Benchmarking terminal emulators is complicated. Alacritty uses
-[vtebench](https://github.com/alacritty/vtebench) to quantify terminal emulator
-throughput and manages to consistently score better than the competition using
-it. If you have found an example where this is not the case, please report a
-bug.
-
-Other aspects like latency or framerate and frame consistency are more difficult
-to quantify. Some terminal emulators also intentionally slow down to save
-resources, which might be preferred by some users.
-
-If you have doubts about Alacritty's performance or usability, the best way to
-quantify terminal emulators is always to test them with **your** specific
-usecases.
-
-**_Why isn't feature X implemented?_**
-
-Alacritty has many great features, but not every feature from every other
-terminal. This could be for a number of reasons, but sometimes it's just not a
-good fit for Alacritty. This means you won't find things like tabs or splits
-(which are best left to a window manager or [terminal multiplexer][tmux]) nor
-niceties like a GUI config editor.
-
-[tmux]: https://github.com/tmux/tmux
-
-## License
-
-Alacritty is released under the [Apache License, Version 2.0].
-
-[Apache License, Version 2.0]: https://github.com/alacritty/alacritty/blob/master/LICENSE-APACHE
+- [Features](docs/features.md)
+- [Installation guide](INSTALL.md)
+- [Releases](https://github.com/KevinYouu/alacritty/releases)
+- [Upstream Alacritty](https://github.com/alacritty/alacritty)
+- [Apache License, Version 2.0](LICENSE-APACHE)
