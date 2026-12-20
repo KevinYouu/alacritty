@@ -2,8 +2,8 @@
     <img width="200" alt="Alacritty Logo" src="https://raw.githubusercontent.com/KevinYouu/alacritty/main/extra/logo/compat/alacritty-macos.png">
 </p>
 
-> This repository is a fork of Alacritty. It includes a custom macOS icon, an
-> interactive scrollbar, shift-click selection, and an opaque macOS titlebar
+> This repository is a fork of Alacritty. It includes a custom application icon,
+> an interactive scrollbar, shift-click selection, and an opaque macOS titlebar
 > backdrop.
 
 <h1 align="center">Alacritty - A fast, cross-platform, OpenGL terminal emulator</h1>

@@ -365,13 +365,12 @@ to system menus. This will install the desktop entry for Alacritty:
 
 ```sh
 sudo cp target/release/alacritty /usr/local/bin # or anywhere else in $PATH
-sudo cp extra/logo/alacritty-term.svg /usr/share/pixmaps/Alacritty.svg
+sudo cp extra/logo/alacritty.png /usr/share/pixmaps/Alacritty.png
 sudo desktop-file-install extra/linux/Alacritty.desktop
 sudo update-desktop-database
 ```
 
-If you are having problems with Alacritty's logo, you can replace it with
-prerendered PNGs and simplified SVGs available in the `extra/logo/compat`
+Additional prerendered PNG icons are available in the `extra/logo/compat`
 directory.
 
 ### Manual Page
