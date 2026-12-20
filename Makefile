@@ -26,6 +26,12 @@ APP_COMPLETIONS_DIR = $(APP_EXTRAS_DIR)/completions
 APP_INSTALL_DIR ?= /Applications
 APP_INSTALL = $(APP_INSTALL_DIR)/$(APP_NAME)
 
+# Ad-hoc signing ties the code requirement to the binary hash, so macOS revokes
+# privacy permissions on every rebuild. Prefer a stable Apple identity when present.
+SIGN_IDENTITY ?= $(shell security find-identity -v -p codesigning 2>/dev/null | \
+	awk -F'"' '/Developer ID Application|Apple Development|Apple Distribution|Mac Developer/ { print $$2; exit }')
+CODESIGN_SIGN = --sign "$(if $(strip $(SIGN_IDENTITY)),$(strip $(SIGN_IDENTITY)),-)"
+
 DMG_NAME = Alacritty.dmg
 DMG_DIR = $(RELEASE_DIR)/osx
 
@@ -68,7 +74,7 @@ $(APP_NAME)-%: $(TARGET)-%
 	@cp -fp $(COMPLETIONS) $(APP_COMPLETIONS_DIR)
 	@touch -r "$(APP_BINARY)" "$(APP_DIR)/$(APP_NAME)"
 	@codesign --remove-signature "$(APP_DIR)/$(APP_NAME)"
-	@codesign --force --deep --sign - "$(APP_DIR)/$(APP_NAME)"
+	@codesign --force --deep $(CODESIGN_SIGN) "$(APP_DIR)/$(APP_NAME)"
 	@echo "Created '$(APP_NAME)' in '$(APP_DIR)'"
 
 dmg: $(DMG_NAME)-native ## Create an Alacritty.dmg
@@ -86,8 +92,7 @@ $(DMG_NAME)-%: $(APP_NAME)-%
 install-app: app ## Build and install Alacritty.app into /Applications
 	@mkdir -p "$(APP_INSTALL_DIR)"
 	@rm -rf "$(APP_INSTALL)"
-	@cp -R "$(APP_DIR)/$(APP_NAME)" "$(APP_INSTALL)"
-	@codesign --force --deep --sign - "$(APP_INSTALL)"
+	@ditto "$(APP_DIR)/$(APP_NAME)" "$(APP_INSTALL)"
 	@codesign --verify --deep --strict "$(APP_INSTALL)"
 	@echo "Installed '$(APP_NAME)' in '$(APP_INSTALL_DIR)'"
 

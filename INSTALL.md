@@ -44,6 +44,18 @@ make install-app
 This builds `Alacritty.app` and installs it into `/Applications`. Override the
 destination with `make install-app APP_INSTALL_DIR=/path/to/dir`.
 
+`make install` and the release disk images only mount a disk image that links to
+`/Applications`, so they still require dragging `Alacritty.app` in Finder. Use
+`make install-app` or `install.sh` when the app should be installed directly.
+
+The app bundle is signed with the first Apple signing identity found in the
+keychain (`Developer ID Application`, `Apple Development`, ...), falling back to
+ad-hoc signing when there is none. Override it with
+`make install-app SIGN_IDENTITY='Apple Development: ...'`, or force ad-hoc
+signing with `SIGN_IDENTITY=-`. Ad-hoc signatures depend on the binary hash, so
+macOS revokes privacy permissions like Full Disk Access, Accessibility and file
+access on every rebuild, while a stable identity keeps them.
+
 The manual build instructions below apply to this repository as well.
 
 # Cargo Installation
