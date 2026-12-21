@@ -21,6 +21,10 @@ making it possible to control Alacritty without directly accessing it.
 
 	Create a new window in the same Alacritty process.
 
+	When *--working-directory* is not specified and the configuration does not
+	set a working directory, the new window inherits the working directory of the
+	currently focused window.
+
 	*FLAGS*
 		*--hold*
 

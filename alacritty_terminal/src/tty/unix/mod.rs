@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::{env, ptr};
 
 use libc::{F_GETFL, F_SETFL, O_NONBLOCK, TIOCSCTTY, c_int, fcntl, pid_t};
-use log::error;
+use log::{debug, error};
 use polling::{Event, PollMode, Poller};
 use rustix_openpty::openpty;
 use rustix_openpty::rustix::termios::Winsize;
@@ -461,20 +461,34 @@ fn test_get_pw_entry() {
 ///
 /// Checks which process is currently in control of the terminal associated with `pty_master_fd`,
 /// falling back to `shell_pid`, then returns the working directory for that process.
-#[cfg(not(any(windows, target_os = "openbsd")))]
+#[cfg(not(windows))]
 pub fn foreground_process_path(
     pty_master_fd: RawFd,
     shell_pid: u32,
 ) -> Result<PathBuf, Box<dyn Error>> {
+    let shell_pid = shell_pid as pid_t;
     let mut pid = unsafe { libc::tcgetpgrp(pty_master_fd) };
-    if pid < 0 {
-        pid = shell_pid as pid_t;
+    if pid <= 0 {
+        pid = shell_pid;
     }
 
+    match process_cwd(pid) {
+        Ok(cwd) => Ok(cwd),
+        Err(err) if pid != shell_pid => {
+            debug!("Unable to read working directory of foreground process {pid}: {err}");
+            process_cwd(shell_pid)
+        },
+        Err(err) => Err(err),
+    }
+}
+
+/// Get the working directory of a process.
+#[cfg(not(any(windows, target_os = "openbsd")))]
+fn process_cwd(pid: pid_t) -> Result<PathBuf, Box<dyn Error>> {
     #[cfg(not(any(target_os = "macos", target_os = "freebsd")))]
     let link_path = format!("/proc/{pid}/cwd");
     #[cfg(target_os = "freebsd")]
-    let link_path = format!("/compat/linux/proc/{}/cwd", pid);
+    let link_path = format!("/compat/linux/proc/{pid}/cwd");
 
     #[cfg(not(target_os = "macos"))]
     let cwd = std::fs::read_link(link_path)?;
@@ -485,19 +499,9 @@ pub fn foreground_process_path(
     Ok(cwd)
 }
 
-/// Get the working directory of the process controlling the terminal.
-///
-/// Checks which process is currently in control of the terminal associated with `pty_master_fd`,
-/// falling back to `shell_pid`, then returns the working directory for that process.
+/// Get the working directory of a process.
 #[cfg(target_os = "openbsd")]
-pub fn foreground_process_path(
-    pty_master_fd: RawFd,
-    shell_pid: u32,
-) -> Result<PathBuf, Box<dyn Error>> {
-    let mut pid = unsafe { libc::tcgetpgrp(pty_master_fd) };
-    if pid < 0 {
-        pid = shell_pid as pid_t;
-    }
+fn process_cwd(pid: pid_t) -> Result<PathBuf, Box<dyn Error>> {
     let name = [libc::CTL_KERN, libc::KERN_PROC_CWD, pid];
     let mut buf = [0u8; libc::PATH_MAX as usize];
     let result = unsafe {
@@ -515,5 +519,56 @@ pub fn foreground_process_path(
     } else {
         let foreground_path = unsafe { CStr::from_ptr(buf.as_ptr().cast()) }.to_str()?;
         Ok(PathBuf::from(foreground_path))
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use crate::event::WindowSize;
+    use crate::tty::Shell;
+
+    use std::io::Write;
+    use std::thread::sleep;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn foreground_process_path_falls_back_to_shell_cwd() {
+        let cwd = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+        let options = Options {
+            shell: Some(Shell::new("/bin/sh".into(), Vec::new())),
+            working_directory: Some(cwd.clone()),
+            ..Default::default()
+        };
+        let size = WindowSize { num_lines: 24, num_cols: 80, cell_width: 1, cell_height: 1 };
+        let pty = new(&options, size, 0).unwrap();
+        let master_fd = pty.file().as_raw_fd();
+        let shell_pid = pty.child().id();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while unsafe { libc::tcgetpgrp(master_fd) } != shell_pid as pid_t {
+            assert!(Instant::now() < deadline, "shell did not become foreground process");
+            sleep(Duration::from_millis(10));
+        }
+
+        (&pty.file).write_all(b"sleep 0.2 | sleep 2\n").unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let foreground_pgrp = loop {
+            let pgrp = unsafe { libc::tcgetpgrp(master_fd) };
+            if pgrp > 0
+                && pgrp != shell_pid as pid_t
+                && !PathBuf::from(format!("/proc/{pgrp}")).exists()
+            {
+                break pgrp;
+            }
+            assert!(Instant::now() < deadline, "pipeline leader did not exit");
+            sleep(Duration::from_millis(10));
+        };
+
+        let foreground_cwd = foreground_process_path(master_fd, shell_pid).unwrap();
+        unsafe { libc::kill(-foreground_pgrp, libc::SIGKILL) };
+
+        assert_eq!(foreground_cwd, cwd);
     }
 }

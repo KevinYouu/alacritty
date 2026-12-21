@@ -179,7 +179,7 @@ impl Processor {
     pub fn create_window(
         &mut self,
         event_loop: &ActiveEventLoop,
-        options: WindowOptions,
+        mut options: WindowOptions,
     ) -> Result<(), Box<dyn Error>> {
         let gl_config = self.gl_config.as_ref().unwrap();
         let font_cache = self.font_cache.as_ref().unwrap().clone();
@@ -190,6 +190,13 @@ impl Processor {
         config_overrides.extend_from_slice(&self.global_ipc_options);
         let mut config = self.config.clone();
         config = config_overrides.override_config_rc(config);
+
+        #[cfg(not(windows))]
+        if options.terminal_options.working_directory.is_none()
+            && config.pty_config().working_directory.is_none()
+        {
+            options.terminal_options.working_directory = self.focused_window_working_directory();
+        }
 
         let window_context = WindowContext::additional(
             gl_config,
@@ -203,6 +210,25 @@ impl Processor {
 
         self.windows.insert(window_context.id(), window_context);
         Ok(())
+    }
+
+    /// Get the working directory of the currently focused window.
+    #[cfg(not(windows))]
+    fn focused_window_working_directory(&self) -> Option<PathBuf> {
+        for window_context in self.windows.values() {
+            if !window_context.is_focused() {
+                continue;
+            }
+
+            match window_context.foreground_process_path() {
+                Ok(path) => return Some(path),
+                Err(err) => {
+                    debug!("Unable to determine working directory of focused window: {err}");
+                },
+            }
+        }
+
+        None
     }
 
     /// Run the event loop.
@@ -946,8 +972,10 @@ impl<'a, N: Notify + 'a, T: EventListener> input::ActionContext<T> for ActionCon
     #[cfg(not(windows))]
     fn create_new_window(&mut self, #[cfg(target_os = "macos")] tabbing_id: Option<String>) {
         let mut options = WindowOptions::default();
-        options.terminal_options.working_directory =
-            foreground_process_path(self.master_fd, self.shell_pid).ok();
+        match foreground_process_path(self.master_fd, self.shell_pid) {
+            Ok(path) => options.terminal_options.working_directory = Some(path),
+            Err(err) => debug!("Unable to determine foreground working directory: {err}"),
+        }
 
         #[cfg(target_os = "macos")]
         {

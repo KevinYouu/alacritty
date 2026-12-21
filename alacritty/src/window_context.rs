@@ -6,6 +6,8 @@ use std::io::Write;
 use std::mem;
 #[cfg(not(windows))]
 use std::os::unix::io::{AsRawFd, RawFd};
+#[cfg(not(windows))]
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -265,6 +267,18 @@ impl WindowContext {
             touch: Default::default(),
             dirty: Default::default(),
         })
+    }
+
+    /// Check whether this window currently has input focus.
+    #[cfg(not(windows))]
+    pub fn is_focused(&self) -> bool {
+        self.terminal.lock().is_focused
+    }
+
+    /// Get the working directory of this window's foreground process.
+    #[cfg(not(windows))]
+    pub fn foreground_process_path(&self) -> Result<PathBuf, Box<dyn Error>> {
+        tty::foreground_process_path(self.master_fd, self.shell_pid)
     }
 
     /// Update the terminal window to the latest config.
