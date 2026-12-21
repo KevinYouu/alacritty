@@ -6,6 +6,7 @@ use std::fmt::{self, Formatter};
 use std::mem::{self, ManuallyDrop};
 use std::num::NonZeroU32;
 use std::ops::Deref;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use glutin::config::{Config as GlutinConfig, GetGlConfig};
@@ -23,7 +24,7 @@ use winit::keyboard::ModifiersState;
 use winit::raw_window_handle::RawWindowHandle;
 use winit::window::CursorIcon;
 
-use crossfont::{Rasterize, Rasterizer, Size as FontSize};
+use crossfont::Size as FontSize;
 use unicode_width::UnicodeWidthChar;
 
 use alacritty_terminal::event::{EventListener, OnResize, WindowSize};
@@ -56,7 +57,7 @@ use crate::display::window::Window;
 use crate::event::{Event, EventType, Mouse, SearchState};
 use crate::message_bar::{MessageBuffer, MessageType};
 use crate::renderer::rects::{RenderLine, RenderLines, RenderRect};
-use crate::renderer::{self, GlyphCache, Renderer, platform};
+use crate::renderer::{self, FontCache, GlyphCache, Renderer, platform};
 use crate::scheduler::{Scheduler, TimerId, Topic};
 use crate::string::{ShortenDirection, StrShortener};
 
@@ -452,17 +453,17 @@ impl Display {
         gl_context: NotCurrentContext,
         config: &UiConfig,
         _tabbed: bool,
+        font_cache: Rc<FontCache>,
     ) -> Result<Display, Error> {
         let raw_window_handle = window.raw_window_handle();
         let gl_config = gl_context.config();
 
         let scale_factor = window.scale_factor as f32;
-        let rasterizer = Rasterizer::new()?;
 
         let font_size = config.font.size().scale(scale_factor);
         debug!("Loading \"{}\" font", &config.font.normal().family);
         let font = config.font.clone().with_size(font_size);
-        let mut glyph_cache = GlyphCache::new(rasterizer, &font)?;
+        let mut glyph_cache = GlyphCache::new(font_cache, &font)?;
 
         let metrics = glyph_cache.font_metrics();
         let (cell_width, cell_height) = compute_cell_size(config, &metrics);

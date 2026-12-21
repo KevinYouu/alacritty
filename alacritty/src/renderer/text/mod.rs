@@ -17,7 +17,7 @@ pub mod glyph_cache;
 use atlas::Atlas;
 pub use gles2::Gles2Renderer;
 pub use glsl3::Glsl3Renderer;
-pub use glyph_cache::GlyphCache;
+pub use glyph_cache::{FontCache, GlyphCache};
 use glyph_cache::{Glyph, LoadGlyph};
 
 // NOTE: These flags must be in sync with their usage in the text.*.glsl shaders.

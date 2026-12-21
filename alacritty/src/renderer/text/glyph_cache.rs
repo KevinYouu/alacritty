@@ -1,4 +1,6 @@
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use ahash::RandomState;
 use crossfont::{
@@ -13,6 +15,9 @@ use crate::config::ui_config::Delta;
 use crate::gl::types::*;
 
 use super::builtin_font;
+
+/// Maximum number of rasterized glyphs retained across windows.
+const MAX_CACHED_GLYPHS: usize = 4096;
 
 /// `LoadGlyph` allows for copying a rasterized glyph into graphics memory.
 pub trait LoadGlyph {
@@ -39,6 +44,84 @@ pub struct Glyph {
     pub uv_height: f32,
 }
 
+/// Rasterized glyph cache shared across windows.
+///
+/// Fontconfig lookups, font loading and CPU-side rasterization are independent of the window's
+/// GL context, so they can be reused when creating additional windows.
+pub struct FontCache {
+    rasterizer: RefCell<Rasterizer>,
+
+    /// Font keys by description and size.
+    fonts: RefCell<HashMap<(FontDesc, Size), FontKey>>,
+
+    /// Rasterized glyphs by glyph key.
+    glyphs: RefCell<HashMap<GlyphKey, RasterizedGlyphResult>>,
+}
+
+enum RasterizedGlyphResult {
+    Ok(RasterizedGlyph),
+    Missing(RasterizedGlyph),
+}
+
+impl FontCache {
+    pub fn new() -> Result<Self, crossfont::Error> {
+        Ok(Self {
+            rasterizer: RefCell::new(Rasterizer::new()?),
+            fonts: Default::default(),
+            glyphs: Default::default(),
+        })
+    }
+
+    fn load_font(&self, desc: &FontDesc, size: Size) -> Result<FontKey, crossfont::Error> {
+        let key = (desc.clone(), size);
+        if let Some(font_key) = self.fonts.borrow().get(&key) {
+            return Ok(*font_key);
+        }
+
+        let font_key = self.rasterizer.borrow_mut().load_font(desc, size)?;
+        self.fonts.borrow_mut().insert(key, font_key);
+
+        Ok(font_key)
+    }
+
+    fn get_glyph(&self, glyph_key: GlyphKey) -> Result<RasterizedGlyph, crossfont::Error> {
+        if let Some(cached) = self.glyphs.borrow().get(&glyph_key) {
+            return match cached {
+                RasterizedGlyphResult::Ok(glyph) => Ok(glyph.clone()),
+                RasterizedGlyphResult::Missing(glyph) => {
+                    Err(RasterizerError::MissingGlyph(glyph.clone()))
+                },
+            };
+        }
+
+        let result = self.rasterizer.borrow_mut().get_glyph(glyph_key);
+        let cached = match &result {
+            Ok(glyph) => Some(RasterizedGlyphResult::Ok(glyph.clone())),
+            Err(RasterizerError::MissingGlyph(glyph)) => {
+                Some(RasterizedGlyphResult::Missing(glyph.clone()))
+            },
+            Err(_) => None,
+        };
+        if let Some(cached) = cached {
+            self.insert_glyph(glyph_key, cached);
+        }
+
+        result
+    }
+
+    fn insert_glyph(&self, glyph_key: GlyphKey, glyph: RasterizedGlyphResult) {
+        let mut glyphs = self.glyphs.borrow_mut();
+        if glyphs.len() >= MAX_CACHED_GLYPHS {
+            glyphs.clear();
+        }
+        glyphs.insert(glyph_key, glyph);
+    }
+
+    fn metrics(&self, key: FontKey, size: Size) -> Result<Metrics, crossfont::Error> {
+        self.rasterizer.borrow().metrics(key, size)
+    }
+}
+
 /// Naïve glyph cache.
 ///
 /// Currently only keyed by `char`, and thus not possible to hold different
@@ -47,8 +130,8 @@ pub struct GlyphCache {
     /// Cache of buffered glyphs.
     cache: HashMap<GlyphKey, Glyph, RandomState>,
 
-    /// Rasterizer for loading new glyphs.
-    rasterizer: Rasterizer,
+    /// Shared rasterizer and glyph cache.
+    font_cache: Rc<FontCache>,
 
     /// Regular font.
     pub font_key: FontKey,
@@ -79,13 +162,13 @@ pub struct GlyphCache {
 }
 
 impl GlyphCache {
-    pub fn new(mut rasterizer: Rasterizer, font: &Font) -> Result<GlyphCache, crossfont::Error> {
-        let (regular, bold, italic, bold_italic) = Self::compute_font_keys(font, &mut rasterizer)?;
+    pub fn new(font_cache: Rc<FontCache>, font: &Font) -> Result<GlyphCache, crossfont::Error> {
+        let (regular, bold, italic, bold_italic) = Self::compute_font_keys(font, &font_cache)?;
 
-        let metrics = GlyphCache::load_font_metrics(&mut rasterizer, font, regular)?;
+        let metrics = GlyphCache::load_font_metrics(&font_cache, font, regular)?;
         Ok(Self {
             cache: Default::default(),
-            rasterizer,
+            font_cache,
             font_size: font.size(),
             font_key: regular,
             bold_key: bold,
@@ -100,16 +183,16 @@ impl GlyphCache {
 
     // Load font metrics and adjust for glyph offset.
     fn load_font_metrics(
-        rasterizer: &mut Rasterizer,
+        font_cache: &FontCache,
         font: &Font,
         key: FontKey,
     ) -> Result<Metrics, crossfont::Error> {
         // Need to load at least one glyph for the face before calling metrics.
         // The glyph requested here ('m' at the time of writing) has no special
         // meaning.
-        rasterizer.get_glyph(GlyphKey { font_key: key, character: 'm', size: font.size() })?;
+        font_cache.get_glyph(GlyphKey { font_key: key, character: 'm', size: font.size() })?;
 
-        let mut metrics = rasterizer.metrics(key, font.size())?;
+        let mut metrics = font_cache.metrics(key, font.size())?;
         metrics.strikeout_position += font.glyph_offset.y as f32;
         Ok(metrics)
     }
@@ -126,21 +209,21 @@ impl GlyphCache {
     /// Computes font keys for (Regular, Bold, Italic, Bold Italic).
     fn compute_font_keys(
         font: &Font,
-        rasterizer: &mut Rasterizer,
+        font_cache: &FontCache,
     ) -> Result<(FontKey, FontKey, FontKey, FontKey), crossfont::Error> {
         let size = font.size();
 
         // Load regular font.
         let regular_desc = Self::make_desc(font.normal(), Slant::Normal, Weight::Normal);
 
-        let regular = Self::load_regular_font(rasterizer, &regular_desc, size)?;
+        let regular = Self::load_regular_font(font_cache, &regular_desc, size)?;
 
         // Helper to load a description if it is not the `regular_desc`.
-        let mut load_or_regular = |desc: FontDesc| {
+        let load_or_regular = |desc: FontDesc| {
             if desc == regular_desc {
                 regular
             } else {
-                rasterizer.load_font(&desc, size).unwrap_or(regular)
+                font_cache.load_font(&desc, size).unwrap_or(regular)
             }
         };
 
@@ -163,18 +246,18 @@ impl GlyphCache {
     }
 
     fn load_regular_font(
-        rasterizer: &mut Rasterizer,
+        font_cache: &FontCache,
         description: &FontDesc,
         size: Size,
     ) -> Result<FontKey, crossfont::Error> {
-        match rasterizer.load_font(description, size) {
+        match font_cache.load_font(description, size) {
             Ok(font) => Ok(font),
             Err(err) => {
                 error!("{err}");
 
                 let fallback_desc =
                     Self::make_desc(Font::default().normal(), Slant::Normal, Weight::Normal);
-                rasterizer.load_font(&fallback_desc, size)
+                font_cache.load_font(&fallback_desc, size)
             },
         }
     }
@@ -219,7 +302,7 @@ impl GlyphCache {
                 )
             })
             .flatten()
-            .map_or_else(|| self.rasterizer.get_glyph(glyph_key), Ok);
+            .map_or_else(|| self.font_cache.get_glyph(glyph_key), Ok);
 
         let glyph = match rasterized {
             Ok(rasterized) => self.load_glyph(loader, rasterized),
@@ -273,7 +356,8 @@ impl GlyphCache {
         loader.clear();
         self.cache = Default::default();
 
-        self.load_common_glyphs(loader);
+        // Only prefetch the regular font, since other styles are loaded lazily on first use.
+        self.load_glyphs_for_font(self.font_key, loader);
     }
 
     /// Update the inner font size.
@@ -286,10 +370,9 @@ impl GlyphCache {
         self.glyph_offset = font.glyph_offset;
 
         // Recompute font keys.
-        let (regular, bold, italic, bold_italic) =
-            Self::compute_font_keys(font, &mut self.rasterizer)?;
+        let (regular, bold, italic, bold_italic) = Self::compute_font_keys(font, &self.font_cache)?;
 
-        let metrics = GlyphCache::load_font_metrics(&mut self.rasterizer, font, regular)?;
+        let metrics = GlyphCache::load_font_metrics(&self.font_cache, font, regular)?;
 
         info!("Font size changed to {:?} px", font.size().as_px());
 
@@ -307,12 +390,25 @@ impl GlyphCache {
     pub fn font_metrics(&self) -> crossfont::Metrics {
         self.metrics
     }
+}
 
-    /// Prefetch glyphs that are almost guaranteed to be loaded anyways.
-    pub fn load_common_glyphs<L: LoadGlyph>(&mut self, loader: &mut L) {
-        self.load_glyphs_for_font(self.font_key, loader);
-        self.load_glyphs_for_font(self.bold_key, loader);
-        self.load_glyphs_for_font(self.italic_key, loader);
-        self.load_glyphs_for_font(self.bold_italic_key, loader);
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn font_cache_bounds_glyph_count() {
+        let font_cache = FontCache::new().unwrap();
+        let glyph = || RasterizedGlyphResult::Ok(Default::default());
+        let glyph_key =
+            |character| GlyphKey { font_key: FontKey::next(), character, size: Size::new(11.) };
+
+        for _ in 0..MAX_CACHED_GLYPHS {
+            font_cache.insert_glyph(glyph_key('a'), glyph());
+        }
+        assert_eq!(font_cache.glyphs.borrow().len(), MAX_CACHED_GLYPHS);
+
+        font_cache.insert_glyph(glyph_key('a'), glyph());
+        assert_eq!(font_cache.glyphs.borrow().len(), 1);
     }
 }

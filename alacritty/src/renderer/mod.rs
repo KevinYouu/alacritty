@@ -28,7 +28,7 @@ pub mod rects;
 mod shader;
 mod text;
 
-pub use text::{GlyphCache, LoaderApi};
+pub use text::{FontCache, GlyphCache, LoaderApi};
 
 use shader::ShaderVersion;
 use text::{Gles2Renderer, Glsl3Renderer, TextRenderer};

@@ -80,6 +80,7 @@ impl WindowContext {
         proxy: EventLoopProxy<Event>,
         config: Rc<UiConfig>,
         mut options: WindowOptions,
+        font_cache: Rc<renderer::FontCache>,
     ) -> Result<Self, Box<dyn Error>> {
         let raw_display_handle = event_loop.display_handle().unwrap().as_raw();
 
@@ -121,7 +122,7 @@ impl WindowContext {
         let gl_context =
             renderer::platform::create_gl_context(&gl_display, &gl_config, raw_window_handle)?;
 
-        let display = Display::new(window, gl_context, &config, false)?;
+        let display = Display::new(window, gl_context, &config, false, font_cache)?;
 
         Self::new(display, config, options, proxy)
     }
@@ -134,6 +135,7 @@ impl WindowContext {
         config: Rc<UiConfig>,
         mut options: WindowOptions,
         config_overrides: ParsedOptions,
+        font_cache: Rc<renderer::FontCache>,
     ) -> Result<Self, Box<dyn Error>> {
         let gl_display = gl_config.display();
 
@@ -161,7 +163,7 @@ impl WindowContext {
         let gl_context =
             renderer::platform::create_gl_context(&gl_display, gl_config, Some(raw_window_handle))?;
 
-        let display = Display::new(window, gl_context, &config, tabbed)?;
+        let display = Display::new(window, gl_context, &config, tabbed, font_cache)?;
 
         let mut window_context = Self::new(display, config, options, proxy)?;
 

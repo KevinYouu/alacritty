@@ -63,6 +63,7 @@ use crate::macos;
 use crate::message_bar::{Message, MessageBuffer};
 #[cfg(unix)]
 use crate::polling::ipc::{self, SocketReply};
+use crate::renderer::FontCache;
 use crate::scheduler::{Scheduler, TimerId, Topic};
 use crate::window_context::WindowContext;
 #[cfg(not(windows))]
@@ -97,6 +98,7 @@ pub struct Processor {
     windows: HashMap<WindowId, WindowContext, RandomState>,
     proxy: EventLoopProxy<Event>,
     gl_config: Option<GlutinConfig>,
+    font_cache: Option<Rc<FontCache>>,
     #[cfg(unix)]
     global_ipc_options: ParsedOptions,
     cli_options: CliOptions,
@@ -138,6 +140,7 @@ impl Processor {
             proxy,
             scheduler,
             gl_config: None,
+            font_cache: None,
             config: Rc::new(config),
             clipboard,
             windows: Default::default(),
@@ -156,14 +159,17 @@ impl Processor {
         event_loop: &ActiveEventLoop,
         window_options: WindowOptions,
     ) -> Result<(), Box<dyn Error>> {
+        let font_cache = Rc::new(FontCache::new()?);
         let window_context = WindowContext::initial(
             event_loop,
             self.proxy.clone(),
             self.config.clone(),
             window_options,
+            font_cache.clone(),
         )?;
 
         self.gl_config = Some(window_context.display.gl_context().config());
+        self.font_cache = Some(font_cache);
         self.windows.insert(window_context.id(), window_context);
 
         Ok(())
@@ -176,6 +182,7 @@ impl Processor {
         options: WindowOptions,
     ) -> Result<(), Box<dyn Error>> {
         let gl_config = self.gl_config.as_ref().unwrap();
+        let font_cache = self.font_cache.as_ref().unwrap().clone();
 
         // Override config with CLI/IPC options.
         let mut config_overrides = options.config_overrides();
@@ -191,6 +198,7 @@ impl Processor {
             config,
             options,
             config_overrides,
+            font_cache,
         )?;
 
         self.windows.insert(window_context.id(), window_context);
