@@ -250,14 +250,14 @@ install_linux() {
 
   asset="Alacritty-${VERSION}-linux-x86_64"
   download_or_fail "https://github.com/$REPO/releases/download/$VERSION/$asset" "$TMP_DIR/$asset"
-  log "Installing $asset to /usr/local/bin/alacritty..."
+  log "Installing $asset to /usr/bin/alacritty..."
   install_linux_binary "$TMP_DIR/$asset"
 
   log "Installed Alacritty"
 }
 
 install_linux_binary() {
-  destination_dir="/usr/local/bin"
+  destination_dir="/usr/bin"
   destination="$destination_dir/alacritty"
   temporary="$destination_dir/.alacritty-install.$$"
 

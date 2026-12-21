@@ -26,7 +26,7 @@ The installer downloads release assets from this repository:
   `/Applications/Alacritty.app`. Set `ALACRITTY_APP_DIR` to install elsewhere.
 - Linux (x86_64): `Alacritty-<tag>-linux-x86_64.deb` on Debian/Ubuntu (via
   `apt-get`), or the standalone `Alacritty-<tag>-linux-x86_64` binary installed
-  to `/usr/local/bin/alacritty` on other distributions. Prebuilt Linux builds
+  to `/usr/bin/alacritty` on other distributions. Prebuilt Linux builds
   require glibc 2.35 or newer; musl-based distributions must build from source.
 
 For Windows, download and run `Alacritty-<tag>-x64-installer.msi` from the
@@ -34,23 +34,23 @@ releases page.
 
 ## Build and install from this checkout
 
-On macOS:
+`make install` builds and installs Alacritty for the current platform:
 
-```sh
-make install-app
-```
-
-This builds `Alacritty.app` and installs it into `/Applications`. Override the
-destination with `make install-app APP_INSTALL_DIR=/path/to/dir`.
-
-`make install` and the release disk images only mount a disk image that links to
-`/Applications`, so they still require dragging `Alacritty.app` in Finder. Use
-`make install-app` or `install.sh` when the app should be installed directly.
+- On macOS, it builds `Alacritty.app` and installs it into `/Applications`.
+  Override the destination with `make install APP_INSTALL_DIR=/path/to/dir`
+  (or use `make install-app` directly).
+- On Linux, it builds the release binary and installs the binary, terminfo,
+  desktop entry, icon, appstream metadata, man pages (when `scdoc` is
+  available), and shell completions. The default `PREFIX=/usr` (with
+  `TERMINFO_DIR=/usr/share/terminfo`) matches the `.deb` and `install.sh`
+  paths, so duplicate installations in other locations are avoided. Run
+  `make install` as a normal user; it uses `sudo` only for the file
+  installation. Override `PREFIX`, `TERMINFO_DIR`, or `DESTDIR` as needed.
 
 The app bundle is signed with the first Apple signing identity found in the
 keychain (`Developer ID Application`, `Apple Development`, ...), falling back to
 ad-hoc signing when there is none. Override it with
-`make install-app SIGN_IDENTITY='Apple Development: ...'`, or force ad-hoc
+`make install SIGN_IDENTITY='Apple Development: ...'`, or force ad-hoc
 signing with `SIGN_IDENTITY=-`. Ad-hoc signatures depend on the binary hash, so
 macOS revokes privacy permissions like Full Disk Access, Accessibility and file
 access on every rebuild, while a stable identity keeps them.
@@ -321,16 +321,6 @@ make app
 cp -r target/release/osx/Alacritty.app /Applications/
 ```
 
-#### Universal Binary
-
-The following will build an executable that runs on both x86 and ARM macos
-architectures:
-
-```sh
-rustup target add x86_64-apple-darwin aarch64-apple-darwin
-make app-universal
-```
-
 ## Post Build
 
 There are some extra things you might want to set up after installing Alacritty.
@@ -363,10 +353,11 @@ Many Linux and BSD distributions support desktop entries for adding applications
 to system menus. This will install the desktop entry for Alacritty:
 
 ```sh
-sudo cp target/release/alacritty /usr/local/bin # or anywhere else in $PATH
-sudo cp extra/logo/alacritty.png /usr/share/pixmaps/Alacritty.png
+sudo cp target/release/alacritty /usr/bin
+sudo install -Dm644 extra/logo/alacritty.png /usr/share/icons/hicolor/512x512/apps/Alacritty.png
 sudo desktop-file-install extra/linux/Alacritty.desktop
 sudo update-desktop-database
+sudo gtk-update-icon-cache -f -t /usr/share/icons/hicolor
 ```
 
 Additional prerendered PNG icons are available in the `extra/logo/compat`
@@ -377,14 +368,14 @@ directory.
 Installing the manual page requires the additional dependencies `gzip` and `scdoc`.
 
 ```sh
-sudo mkdir -p /usr/local/share/man/man1
-sudo mkdir -p /usr/local/share/man/man5
-sudo mkdir -p /usr/local/share/man/man7
-scdoc < extra/man/alacritty.1.scd | gzip -c | sudo tee /usr/local/share/man/man1/alacritty.1.gz > /dev/null
-scdoc < extra/man/alacritty-msg.1.scd | gzip -c | sudo tee /usr/local/share/man/man1/alacritty-msg.1.gz > /dev/null
-scdoc < extra/man/alacritty.5.scd | gzip -c | sudo tee /usr/local/share/man/man5/alacritty.5.gz > /dev/null
-scdoc < extra/man/alacritty-bindings.5.scd | gzip -c | sudo tee /usr/local/share/man/man5/alacritty-bindings.5.gz > /dev/null
-scdoc < extra/man/alacritty-escapes.7.scd | gzip -c | sudo tee /usr/local/share/man/man7/alacritty-escapes.7.gz > /dev/null
+sudo mkdir -p /usr/share/man/man1
+sudo mkdir -p /usr/share/man/man5
+sudo mkdir -p /usr/share/man/man7
+scdoc < extra/man/alacritty.1.scd | gzip -c | sudo tee /usr/share/man/man1/alacritty.1.gz > /dev/null
+scdoc < extra/man/alacritty-msg.1.scd | gzip -c | sudo tee /usr/share/man/man1/alacritty-msg.1.gz > /dev/null
+scdoc < extra/man/alacritty.5.scd | gzip -c | sudo tee /usr/share/man/man5/alacritty.5.gz > /dev/null
+scdoc < extra/man/alacritty-bindings.5.scd | gzip -c | sudo tee /usr/share/man/man5/alacritty-bindings.5.gz > /dev/null
+scdoc < extra/man/alacritty-escapes.7.scd | gzip -c | sudo tee /usr/share/man/man7/alacritty-escapes.7.gz > /dev/null
 ```
 
 ### Shell completions

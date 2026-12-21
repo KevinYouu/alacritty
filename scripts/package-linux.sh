@@ -66,6 +66,8 @@ install -Dm644 "$ROOT/extra/linux/org.alacritty.Alacritty.appdata.xml" \
   "$PKG_ROOT/usr/share/metainfo/org.alacritty.Alacritty.appdata.xml"
 install -Dm644 "$ROOT/extra/logo/alacritty.png" \
   "$PKG_ROOT/usr/share/pixmaps/Alacritty.png"
+install -Dm644 "$ROOT/extra/logo/alacritty.png" \
+  "$PKG_ROOT/usr/share/icons/hicolor/512x512/apps/Alacritty.png"
 install -Dm644 "$ROOT/LICENSE-APACHE" "$PKG_ROOT/usr/share/doc/alacritty/LICENSE-APACHE"
 install -Dm644 "$ROOT/LICENSE-MIT" "$PKG_ROOT/usr/share/doc/alacritty/LICENSE-MIT"
 
