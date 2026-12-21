@@ -100,7 +100,7 @@ jobs:
         run: |
           sudo apt update
           sudo apt install -y binutils cmake pkg-config libfreetype6-dev libfontconfig1-dev \
-            libxcb-xfixes0-dev libxkbcommon-dev python3 scdoc ncurses-bin
+            libxcb-xfixes0-dev libxkbcommon-dev python3 scdoc
       - name: Test
         run: cargo test --release
       - name: Build

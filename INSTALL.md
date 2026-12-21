@@ -2,8 +2,7 @@
 
 This repository publishes installers from its
 [GitHub releases page](https://github.com/KevinYouu/alacritty/releases). Pushing
-a `v*` tag builds installers for macOS, Windows, and Linux through GitHub
-Actions.
+a tag builds installers for macOS, Windows, and Linux through GitHub Actions.
 
 ## One-click installer
 
@@ -17,7 +16,7 @@ Install a specific tag with `ALACRITTY_VERSION`:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/KevinYouu/alacritty/main/install.sh | \
-  ALACRITTY_VERSION=v0.1.5 sh
+  ALACRITTY_VERSION=0.17.2 sh
 ```
 
 The installer downloads release assets from this repository:

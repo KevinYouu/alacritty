@@ -16,7 +16,7 @@ if [ ! -f "$BINARY" ]; then
   exit 1
 fi
 
-for tool in scdoc gzip tic install dpkg-deb readelf; do
+for tool in scdoc gzip install dpkg-deb readelf; do
   if ! command -v "$tool" >/dev/null 2>&1; then
     echo "error: required tool '$tool' was not found" >&2
     exit 1
@@ -90,8 +90,7 @@ install_manpage 5 extra/man/alacritty.5.scd alacritty.5
 install_manpage 5 extra/man/alacritty-bindings.5.scd alacritty-bindings.5
 install_manpage 7 extra/man/alacritty-escapes.7.scd alacritty-escapes.7
 
-tic -xe alacritty,alacritty-direct -o "$PKG_ROOT/usr/share/terminfo" "$ROOT/extra/alacritty.info"
-
+# Terminfo entries are provided by ncurses-term to avoid conflicting distro files.
 INSTALLED_SIZE="$(du -sk "$PKG_ROOT" | cut -f1)"
 mkdir -p "$PKG_ROOT/DEBIAN"
 cat > "$PKG_ROOT/DEBIAN/control" <<EOF
@@ -100,7 +99,7 @@ Version: $VERSION
 Architecture: $DEB_ARCH
 Maintainer: KevinYouu <zdy295@gmail.com>
 Installed-Size: $INSTALLED_SIZE
-Depends: libc6 (>= $REQUIRED_GLIBC), libegl1, libfontconfig1, libfreetype6, libgl1, libwayland-client0, libwayland-egl1, libx11-6, libxcb1, libxcb-shape0, libxcb-xfixes0, libxcb-xkb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0, libxrandr2
+Depends: libc6 (>= $REQUIRED_GLIBC), libegl1, libfontconfig1, libfreetype6, libgl1, libwayland-client0, libwayland-egl1, libx11-6, libxcb1, libxcb-shape0, libxcb-xfixes0, libxcb-xkb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0, libxrandr2, ncurses-term
 Section: x11
 Priority: optional
 Homepage: https://github.com/$REPO

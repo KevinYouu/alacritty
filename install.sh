@@ -112,11 +112,6 @@ if [ -z "$VERSION" ]; then
   VERSION="$(printf '%s\n' "$release_json" |
     sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
   [ -n "$VERSION" ] || fail "Could not parse the latest release tag for $REPO"
-else
-  case "$VERSION" in
-    v*) ;;
-    *) VERSION="v$VERSION" ;;
-  esac
 fi
 
 as_root() {
@@ -241,15 +236,22 @@ install_linux() {
 
   if have apt-get && have dpkg; then
     asset="Alacritty-${VERSION}-linux-x86_64.deb"
-    download_or_fail "https://github.com/$REPO/releases/download/$VERSION/$asset" "$TMP_DIR/$asset"
-    log "Installing $asset..."
-    as_root apt-get install -y "$TMP_DIR/$asset"
-  else
-    asset="Alacritty-${VERSION}-linux-x86_64"
-    download_or_fail "https://github.com/$REPO/releases/download/$VERSION/$asset" "$TMP_DIR/$asset"
-    log "Installing $asset to /usr/local/bin/alacritty..."
-    install_linux_binary "$TMP_DIR/$asset"
+    if download "https://github.com/$REPO/releases/download/$VERSION/$asset" "$TMP_DIR/$asset"; then
+      log "Installing $asset..."
+      if as_root apt-get install -y "$TMP_DIR/$asset"; then
+        log "Installed Alacritty"
+        return
+      fi
+      log "Failed to install $asset; falling back to the standalone binary."
+    else
+      log "Failed to download $asset; falling back to the standalone binary."
+    fi
   fi
+
+  asset="Alacritty-${VERSION}-linux-x86_64"
+  download_or_fail "https://github.com/$REPO/releases/download/$VERSION/$asset" "$TMP_DIR/$asset"
+  log "Installing $asset to /usr/local/bin/alacritty..."
+  install_linux_binary "$TMP_DIR/$asset"
 
   log "Installed Alacritty"
 }
