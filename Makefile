@@ -131,6 +131,13 @@ install-linux: binary ## Build and install Alacritty for Linux
 	fi
 	@$(SUDO) mkdir -p "$(DESTDIR)$(BINDIR)"
 	@$(SUDO) install -m 755 "$(RELEASE_DIR)/$(TARGET)" "$(DESTDIR)$(BINDIR)/$(TARGET)"
+	@if [ -z "$(DESTDIR)" ]; then \
+		for legacy in /usr/local/bin/$(TARGET) "$${HOME:-/nonexistent}/.local/bin/$(TARGET)"; do \
+			if [ "$$legacy" != "$(BINDIR)/$(TARGET)" ] && { [ -e "$$legacy" ] || [ -L "$$legacy" ]; }; then \
+				$(SUDO) rm -f "$$legacy" || echo "Warning: failed to remove stale binary '$$legacy'" >&2; \
+			fi; \
+		done; \
+	fi
 	@$(SUDO) mkdir -p "$(DESTDIR)$(DATADIR)/applications"
 	@$(SUDO) install -m 644 "$(DESKTOP_FILE)" "$(DESTDIR)$(DATADIR)/applications/Alacritty.desktop"
 	@$(SUDO) mkdir -p "$(DESTDIR)$(DATADIR)/pixmaps"

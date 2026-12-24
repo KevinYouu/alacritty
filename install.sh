@@ -239,6 +239,7 @@ install_linux() {
     if download "https://github.com/$REPO/releases/download/$VERSION/$asset" "$TMP_DIR/$asset"; then
       log "Installing $asset..."
       if as_root apt-get install -y "$TMP_DIR/$asset"; then
+        cleanup_legacy_linux_binaries
         log "Installed Alacritty"
         return
       fi
@@ -252,8 +253,24 @@ install_linux() {
   download_or_fail "https://github.com/$REPO/releases/download/$VERSION/$asset" "$TMP_DIR/$asset"
   log "Installing $asset to /usr/bin/alacritty..."
   install_linux_binary "$TMP_DIR/$asset"
+  cleanup_legacy_linux_binaries
 
   log "Installed Alacritty"
+}
+
+cleanup_legacy_linux_binaries() {
+  for legacy in /usr/local/bin/alacritty; do
+    if [ -e "$legacy" ] || [ -L "$legacy" ]; then
+      as_root rm -f "$legacy" || log "Warning: failed to remove stale binary '$legacy'"
+    fi
+  done
+
+  if [ -n "${HOME:-}" ]; then
+    legacy="$HOME/.local/bin/alacritty"
+    if [ -e "$legacy" ] || [ -L "$legacy" ]; then
+      as_root rm -f "$legacy" || log "Warning: failed to remove stale binary '$legacy'"
+    fi
+  fi
 }
 
 install_linux_binary() {
