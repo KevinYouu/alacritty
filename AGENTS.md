@@ -4,7 +4,7 @@
 
 - 本仓库是 Alacritty 的 fork, Rust workspace(edition 2024)实现的跨平台 OpenGL 终端模拟器, 需兼容 MSRV Rust 1.85.0
 - 用 `cargo test` 和 `cargo clippy --all-targets` 验证改动
-- `rustfmt.toml` 含 unstable 选项, 必须用 `cargo +nightly fmt` 格式化, 提交前跑 `cargo +nightly fmt -- --check`
+- 用 `cargo fmt` 格式化, 提交前跑 `cargo fmt -- --check`
 - CLI 选项变更后需同步重新生成 `extra/completions/*`, 否则 `cargo test` 的 completions 测试会失败
 
 ## 通用规范
