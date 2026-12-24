@@ -32,6 +32,7 @@ mod clipboard;
 mod config;
 mod daemon;
 mod display;
+mod drop;
 mod event;
 mod input;
 mod logging;
@@ -46,6 +47,8 @@ mod polling;
 mod renderer;
 mod scheduler;
 mod string;
+#[cfg(all(feature = "wayland", not(any(target_os = "macos", windows))))]
+mod wayland_primary;
 mod window_context;
 
 mod gl {

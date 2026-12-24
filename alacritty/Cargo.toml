@@ -43,7 +43,7 @@ tempfile = "3.12.0"
 toml.workspace = true
 toml_edit.workspace = true
 unicode-width = "0.2.0"
-winit = { version = "0.30.9", default-features = false, features = ["rwh_06", "serde"] }
+winit = { git = "https://github.com/rust-windowing/winit", rev = "7a962fd46470a137d9a7a1945bf5b5d0b95a002c", default-features = false, features = ["rwh_06", "serde"] }
 
 [build-dependencies]
 gl_generator = "0.14.0"
@@ -53,6 +53,9 @@ clap_complete = "4.2.3"
 
 [target.'cfg(not(windows))'.dependencies]
 xdg = "3.0.0"
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+smithay-client-toolkit = { version = "0.19.2", optional = true, default-features = false, features = ["calloop"] }
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 png = { version = "0.17.5", default-features = false, optional = true }
@@ -103,7 +106,7 @@ x11 = [
     "png",
 ]
 wayland = [
-    "copypasta/wayland",
+    "dep:smithay-client-toolkit",
     "glutin/wayland",
     "winit/wayland",
     "winit/wayland-dlopen",

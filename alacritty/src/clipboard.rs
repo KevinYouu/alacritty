@@ -3,18 +3,51 @@ use winit::raw_window_handle::RawDisplayHandle;
 
 use alacritty_terminal::term::ClipboardType;
 
+#[cfg(all(feature = "wayland", not(any(target_os = "macos", windows))))]
+use crate::wayland_primary::WaylandPrimary;
 #[cfg(any(feature = "x11", target_os = "macos", windows))]
 use copypasta::ClipboardContext;
 use copypasta::ClipboardProvider;
 use copypasta::nop_clipboard::NopClipboardContext;
-#[cfg(all(feature = "wayland", not(any(target_os = "macos", windows))))]
-use copypasta::wayland_clipboard;
 #[cfg(all(feature = "x11", not(any(target_os = "macos", windows))))]
 use copypasta::x11_clipboard::{Primary as X11SelectionClipboard, X11ClipboardContext};
+#[cfg(all(feature = "wayland", not(any(target_os = "macos", windows))))]
+use winit::platform::wayland::Clipboard as WinitWaylandClipboard;
 
 pub struct Clipboard {
     clipboard: Box<dyn ClipboardProvider>,
     selection: Option<Box<dyn ClipboardProvider>>,
+}
+
+#[cfg(all(feature = "wayland", not(any(target_os = "macos", windows))))]
+type ProviderResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync + 'static>>;
+
+#[cfg(all(feature = "wayland", not(any(target_os = "macos", windows))))]
+struct WinitClipboardProvider(WinitWaylandClipboard);
+
+#[cfg(all(feature = "wayland", not(any(target_os = "macos", windows))))]
+impl ClipboardProvider for WinitClipboardProvider {
+    fn get_contents(&mut self) -> ProviderResult<String> {
+        self.0.load_text().map_err(Into::into)
+    }
+
+    fn set_contents(&mut self, data: String) -> ProviderResult<()> {
+        self.0.store_text(data).map_err(Into::into)
+    }
+}
+
+#[cfg(all(feature = "wayland", not(any(target_os = "macos", windows))))]
+struct WaylandPrimaryProvider(WaylandPrimary);
+
+#[cfg(all(feature = "wayland", not(any(target_os = "macos", windows))))]
+impl ClipboardProvider for WaylandPrimaryProvider {
+    fn get_contents(&mut self) -> ProviderResult<String> {
+        self.0.load().map_err(Into::into)
+    }
+
+    fn set_contents(&mut self, data: String) -> ProviderResult<()> {
+        self.0.store(data).map_err(Into::into)
+    }
 }
 
 impl Clipboard {
@@ -22,10 +55,13 @@ impl Clipboard {
         match display {
             #[cfg(all(feature = "wayland", not(any(target_os = "macos", windows))))]
             RawDisplayHandle::Wayland(display) => {
-                let (selection, clipboard) = unsafe {
-                    wayland_clipboard::create_clipboards_from_external(display.display.as_ptr())
-                };
-                Self { clipboard: Box::new(clipboard), selection: Some(Box::new(selection)) }
+                let clipboard = WinitWaylandClipboard::for_display(display.display)
+                    .map(|clipboard| {
+                        Box::new(WinitClipboardProvider(clipboard)) as Box<dyn ClipboardProvider>
+                    })
+                    .unwrap_or_else(|| Box::new(NopClipboardContext::new().unwrap()));
+                let selection = unsafe { WaylandPrimary::new(display.display.as_ptr()) };
+                Self { clipboard, selection: Some(Box::new(WaylandPrimaryProvider(selection))) }
             },
             _ => Self::default(),
         }

@@ -621,6 +621,7 @@ impl From<Event> for WinitEvent<Event> {
 #[derive(Debug, Clone)]
 pub enum EventType {
     Terminal(TerminalEvent),
+    DroppedFiles(Vec<PathBuf>),
     ConfigReload(PathBuf),
     Message(Message),
     Scroll(Scroll),
@@ -772,6 +773,11 @@ impl<'a, N: Notify + 'a, T: EventListener> input::ActionContext<T> for ActionCon
     #[inline]
     fn write_to_pty<B: Into<Cow<'static, [u8]>>>(&self, val: B) {
         self.notifier.notify(val);
+    }
+
+    fn push_message(&mut self, message: Message) {
+        self.message_buffer.push(message);
+        *self.dirty = true;
     }
 
     /// Request a redraw.
@@ -1464,22 +1470,14 @@ impl<'a, N: Notify + 'a, T: EventListener> input::ActionContext<T> for ActionCon
         } else if self.inline_search_state.char_pending {
             self.inline_search_input(text);
         } else if bracketed && self.terminal().mode().contains(TermMode::BRACKETED_PASTE) {
-            self.on_terminal_input_start();
-
-            self.write_to_pty(&b"\x1b[200~"[..]);
-
             // Write filtered escape sequences.
             //
             // We remove `\x1b` to ensure it's impossible for the pasted text to write the bracketed
             // paste end escape `\x1b[201~` and `\x03` since some shells incorrectly terminate
             // bracketed paste when they receive it.
             let filtered = text.replace(['\x1b', '\x03'], "");
-            self.write_to_pty(filtered.into_bytes());
-
-            self.write_to_pty(&b"\x1b[201~"[..]);
+            self.write_paste(filtered.as_bytes(), true);
         } else {
-            self.on_terminal_input_start();
-
             let payload = if bracketed {
                 // In non-bracketed (ie: normal) mode, terminal applications cannot distinguish
                 // pasted data from keystrokes.
@@ -1496,7 +1494,7 @@ impl<'a, N: Notify + 'a, T: EventListener> input::ActionContext<T> for ActionCon
                 text.to_owned().into_bytes()
             };
 
-            self.write_to_pty(payload);
+            self.write_paste(&payload, false);
         }
     }
 
@@ -1962,6 +1960,7 @@ impl input::Processor<EventProxy, ActionContext<'_, Notifier, EventProxy>> {
                     self.ctx.message_buffer.push(message);
                     self.ctx.display.pending_update.dirty = true;
                 },
+                EventType::DroppedFiles(paths) => self.ctx.insert_dropped_paths(&paths),
                 EventType::Terminal(event) => match event {
                     TerminalEvent::Title(title) => {
                         if !self.ctx.preserve_title && self.ctx.config.window.dynamic_title {
@@ -2102,10 +2101,7 @@ impl input::Processor<EventProxy, ActionContext<'_, Notifier, EventProxy>> {
                         // Ensure IME is disabled while unfocused.
                         self.ctx.window().set_ime_inhibitor(ImeInhibitor::FOCUS, !is_focused);
                     },
-                    WindowEvent::DroppedFile(path) => {
-                        let path: String = path.to_string_lossy().into();
-                        self.ctx.paste(&(path + " "), true);
-                    },
+                    WindowEvent::DroppedFile(_) => (),
                     WindowEvent::CursorLeft { .. } => {
                         self.ctx.mouse.inside_text_area = false;
                         self.ctx.mouse.pointer_left_window = true;

@@ -12,6 +12,7 @@ use std::ffi::OsStr;
 use std::fmt::Debug;
 use std::marker::PhantomData;
 use std::mem;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use log::debug;
@@ -48,7 +49,7 @@ use crate::display::{Display, SizeInfo};
 use crate::event::{
     ClickState, Event, EventType, InlineSearchState, Mouse, TouchPurpose, TouchZoom,
 };
-use crate::message_bar::{self, Message};
+use crate::message_bar::{self, Message, MessageType};
 use crate::scheduler::{Scheduler, TimerId, Topic};
 
 pub mod keyboard;
@@ -139,6 +140,40 @@ pub trait ActionContext<T: EventListener> {
     fn semantic_word(&self, point: Point) -> String;
     fn on_terminal_input_start(&mut self) {}
     fn paste(&mut self, _text: &str, _bracketed: bool) {}
+
+    /// Write already encoded terminal input, wrapping it in bracketed paste when enabled.
+    fn write_paste(&mut self, data: &[u8], bracketed: bool) {
+        let bracketed = bracketed && self.terminal().mode().contains(TermMode::BRACKETED_PASTE);
+
+        self.on_terminal_input_start();
+        if bracketed {
+            self.write_to_pty(&b"\x1b[200~"[..]);
+        }
+        self.write_to_pty(data.to_vec());
+        if bracketed {
+            self.write_to_pty(&b"\x1b[201~"[..]);
+        }
+    }
+
+    /// Insert dropped file paths at the terminal prompt.
+    fn insert_dropped_paths(&mut self, paths: &[PathBuf]) {
+        let data = match crate::drop::format(paths) {
+            Ok(data) => data,
+            Err(err) => {
+                self.push_message(Message::new(err.to_string(), MessageType::Error));
+                self.mark_dirty();
+                return;
+            },
+        };
+
+        if self.search_active() {
+            self.cancel_search();
+        }
+
+        self.write_paste(&data, true);
+    }
+
+    fn push_message(&mut self, _message: Message) {}
     fn spawn_daemon<I, S>(&self, _program: &str, _args: I)
     where
         I: IntoIterator<Item = S> + Debug + Copy,
@@ -1406,6 +1441,7 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
 
 #[cfg(test)]
 mod tests {
+    use super::ActionContext as _;
     use super::*;
 
     use winit::event::{DeviceId, Event as WinitEvent, WindowEvent};
@@ -1445,6 +1481,7 @@ mod tests {
             message_buffer: &mut message_buffer,
             inline_search_state: &mut inline_search_state,
             config: &cfg,
+            writes: Default::default(),
         };
         let mut processor = Processor::new(context);
 
@@ -1466,6 +1503,7 @@ mod tests {
         pub modifiers: Modifiers,
         config: &'a UiConfig,
         inline_search_state: &'a mut InlineSearchState,
+        writes: std::cell::RefCell<Vec<u8>>,
     }
 
     impl<T: EventListener> super::ActionContext<T> for ActionContext<'_, T> {
@@ -1563,6 +1601,14 @@ mod tests {
             self.message_buffer.message()
         }
 
+        fn write_to_pty<B: Into<Cow<'static, [u8]>>>(&self, data: B) {
+            self.writes.borrow_mut().extend_from_slice(&data.into());
+        }
+
+        fn push_message(&mut self, message: Message) {
+            self.message_buffer.push(message);
+        }
+
         fn config(&self) -> &UiConfig {
             self.config
         }
@@ -1629,6 +1675,7 @@ mod tests {
                     message_buffer: &mut message_buffer,
                     inline_search_state: &mut inline_search_state,
                     config: &cfg,
+                    writes: Default::default(),
                 };
 
                 let mut processor = Processor::new(context);
@@ -1822,6 +1869,7 @@ mod tests {
             message_buffer: &mut message_buffer,
             inline_search_state: &mut inline_search_state,
             config: &cfg,
+            writes: Default::default(),
         };
         let mut processor = Processor::new(context);
 
@@ -1881,6 +1929,7 @@ mod tests {
             message_buffer: &mut message_buffer,
             inline_search_state: &mut inline_search_state,
             config: &cfg,
+            writes: Default::default(),
         };
         let mut processor = Processor::new(context);
 
@@ -1890,6 +1939,105 @@ mod tests {
             Selection::new(SelectionType::Simple, Point::new(Line(1), Column(1)), Side::Left);
         assert_eq!(processor.ctx.terminal.selection.as_ref(), Some(&expected));
         assert_eq!(processor.ctx.mouse.click_state, ClickState::Click);
+    }
+
+    #[test]
+    fn dropped_paths_use_one_bracketed_paste() {
+        use alacritty_terminal::vte::ansi::NamedPrivateMode;
+
+        let mut clipboard = Clipboard::new_nop();
+        let cfg = UiConfig::default();
+        let size = SizeInfo::new(21.0, 51.0, 3.0, 3.0, 0., 0., false);
+        let mut terminal = Term::new(cfg.term_options(), &size, MockEventProxy);
+        terminal.set_private_mode(NamedPrivateMode::BracketedPaste.into());
+        let mut mouse = Mouse::default();
+        let mut inline_search_state = InlineSearchState::default();
+        let mut message_buffer = MessageBuffer::default();
+        let context = ActionContext {
+            terminal: &mut terminal,
+            mouse: &mut mouse,
+            size_info: &size,
+            clipboard: &mut clipboard,
+            modifiers: Default::default(),
+            message_buffer: &mut message_buffer,
+            inline_search_state: &mut inline_search_state,
+            config: &cfg,
+            writes: Default::default(),
+        };
+        let mut processor = Processor::new(context);
+
+        #[cfg(unix)]
+        let paths = [PathBuf::from("/tmp/a b"), PathBuf::from("/tmp/c")];
+        #[cfg(windows)]
+        let paths = [PathBuf::from(r"C:\a b"), PathBuf::from(r"C:\c")];
+        processor.ctx.insert_dropped_paths(&paths);
+
+        #[cfg(unix)]
+        assert_eq!(*processor.ctx.writes.borrow(), b"\x1b[200~'/tmp/a b' /tmp/c \x1b[201~");
+        #[cfg(windows)]
+        assert_eq!(*processor.ctx.writes.borrow(), b"\x1b[200~'C:\\a b' C:\\c \x1b[201~");
+    }
+
+    #[test]
+    fn dropped_paths_without_bracketed_paste_are_written_raw() {
+        let mut clipboard = Clipboard::new_nop();
+        let cfg = UiConfig::default();
+        let size = SizeInfo::new(21.0, 51.0, 3.0, 3.0, 0., 0., false);
+        let mut terminal = Term::new(cfg.term_options(), &size, MockEventProxy);
+        let mut mouse = Mouse::default();
+        let mut inline_search_state = InlineSearchState::default();
+        let mut message_buffer = MessageBuffer::default();
+        let context = ActionContext {
+            terminal: &mut terminal,
+            mouse: &mut mouse,
+            size_info: &size,
+            clipboard: &mut clipboard,
+            modifiers: Default::default(),
+            message_buffer: &mut message_buffer,
+            inline_search_state: &mut inline_search_state,
+            config: &cfg,
+            writes: Default::default(),
+        };
+        let mut processor = Processor::new(context);
+
+        #[cfg(unix)]
+        let path = "/tmp/a b";
+        #[cfg(windows)]
+        let path = r"C:\a b";
+        processor.ctx.insert_dropped_paths(&[PathBuf::from(path)]);
+
+        #[cfg(unix)]
+        assert_eq!(*processor.ctx.writes.borrow(), b"'/tmp/a b' ");
+        #[cfg(windows)]
+        assert_eq!(*processor.ctx.writes.borrow(), b"'C:\\a b' ");
+    }
+
+    #[test]
+    fn invalid_dropped_batch_writes_nothing_and_reports_error() {
+        let mut clipboard = Clipboard::new_nop();
+        let cfg = UiConfig::default();
+        let size = SizeInfo::new(21.0, 51.0, 3.0, 3.0, 0., 0., false);
+        let mut terminal = Term::new(cfg.term_options(), &size, MockEventProxy);
+        let mut mouse = Mouse::default();
+        let mut inline_search_state = InlineSearchState::default();
+        let mut message_buffer = MessageBuffer::default();
+        let context = ActionContext {
+            terminal: &mut terminal,
+            mouse: &mut mouse,
+            size_info: &size,
+            clipboard: &mut clipboard,
+            modifiers: Default::default(),
+            message_buffer: &mut message_buffer,
+            inline_search_state: &mut inline_search_state,
+            config: &cfg,
+            writes: Default::default(),
+        };
+        let mut processor = Processor::new(context);
+
+        processor.ctx.insert_dropped_paths(&[PathBuf::from("/tmp/a"), PathBuf::from("/tmp/b\nc")]);
+
+        assert!(processor.ctx.writes.borrow().is_empty());
+        assert!(processor.ctx.message_buffer.message().is_some());
     }
 
     test_process_binding! {

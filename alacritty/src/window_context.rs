@@ -6,7 +6,6 @@ use std::io::Write;
 use std::mem;
 #[cfg(not(windows))]
 use std::os::unix::io::{AsRawFd, RawFd};
-#[cfg(not(windows))]
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -55,6 +54,7 @@ pub struct WindowContext {
     pub message_buffer: MessageBuffer,
     pub display: Display,
     pub dirty: bool,
+    pending_drops: Vec<PathBuf>,
     event_queue: Vec<WinitEvent<Event>>,
     terminal: Arc<FairMutex<Term<EventProxy>>>,
     cursor_blink_timed_out: bool,
@@ -266,6 +266,7 @@ impl WindowContext {
             mouse: Default::default(),
             touch: Default::default(),
             dirty: Default::default(),
+            pending_drops: Default::default(),
         })
     }
 
@@ -457,6 +458,20 @@ impl WindowContext {
         scheduler: &mut Scheduler,
         event: WinitEvent<Event>,
     ) {
+        if let WinitEvent::WindowEvent { event: WindowEvent::DroppedFile(path), .. } = &event {
+            self.pending_drops.push(path.clone());
+            return;
+        }
+
+        if !self.pending_drops.is_empty() {
+            let paths = mem::take(&mut self.pending_drops);
+            let event = WinitEvent::UserEvent(Event::new(
+                EventType::DroppedFiles(paths),
+                self.display.window.id(),
+            ));
+            self.event_queue.push(event);
+        }
+
         match event {
             WinitEvent::AboutToWait
             | WinitEvent::WindowEvent { event: WindowEvent::RedrawRequested, .. } => {
