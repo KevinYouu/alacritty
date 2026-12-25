@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::ffi::c_void;
+use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::unix::io::AsRawFd;
 use std::rc::Rc;
@@ -244,36 +245,44 @@ impl State {
         let pipe = offer.receive(mime.to_owned())?;
         set_nonblocking(pipe.as_raw_fd())?;
 
+        let mut content = Vec::new();
+        let mut buffer = [0; 4096];
         let reply_tx = self.reply_tx.clone();
         self.loop_handle
             .insert_source(pipe, move |_, file, _| {
                 let file = unsafe { file.get_mut() };
-                let mut content = Vec::new();
-                let mut buffer = [0; 4096];
-
-                loop {
-                    match file.read(&mut buffer) {
-                        Ok(0) => {
-                            let text = String::from_utf8_lossy(&content)
-                                .replace("\r\n", "\n")
-                                .replace('\r', "\n");
-                            let _ = reply_tx.send(Ok(text));
-                            break PostAction::Remove;
-                        },
-                        Ok(n) => content.extend_from_slice(&buffer[..n]),
-                        Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
-                            break PostAction::Continue;
-                        },
-                        Err(err) => {
-                            let _ = reply_tx.send(Err(err));
-                            break PostAction::Remove;
-                        },
-                    }
+                match read_pipe(file, &mut content, &mut buffer) {
+                    Ok(true) => {
+                        let text = String::from_utf8_lossy(&content)
+                            .replace("\r\n", "\n")
+                            .replace('\r', "\n");
+                        let _ = reply_tx.send(Ok(text));
+                        PostAction::Remove
+                    },
+                    Ok(false) => PostAction::Continue,
+                    Err(err) => {
+                        let _ = reply_tx.send(Err(err));
+                        PostAction::Remove
+                    },
                 }
             })
             .map_err(io::Error::other)?;
 
         Ok(())
+    }
+}
+
+/// Read available data from a nonblocking pipe into `content`.
+///
+/// Returns `Ok(true)` once the pipe reached EOF, and `Ok(false)` when it would block first.
+fn read_pipe(file: &mut File, content: &mut Vec<u8>, buffer: &mut [u8]) -> io::Result<bool> {
+    loop {
+        match file.read(buffer) {
+            Ok(0) => return Ok(true),
+            Ok(n) => content.extend_from_slice(&buffer[..n]),
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock => return Ok(false),
+            Err(err) => return Err(err),
+        }
     }
 }
 
@@ -461,6 +470,7 @@ impl Dispatch<WlKeyboard, ObjectId, State> for State {
             WlKeyboardEvent::Enter { serial, .. } => {
                 seat.latest_serial = serial;
                 seat.has_focus = true;
+                state.latest_seat = Some(data.clone());
             },
             WlKeyboardEvent::Leave { .. } => {
                 seat.latest_serial = 0;
@@ -483,3 +493,30 @@ delegate_seat!(State);
 delegate_pointer!(State);
 delegate_primary_selection!(State);
 delegate_registry!(State);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::os::unix::io::FromRawFd;
+
+    #[test]
+    fn read_pipe_preserves_data_until_eof() {
+        let mut fds = [0; 2];
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        let mut read = unsafe { File::from_raw_fd(fds[0]) };
+        let mut write = unsafe { File::from_raw_fd(fds[1]) };
+        set_nonblocking(fds[0]).unwrap();
+
+        let mut content = Vec::new();
+        let mut buffer = [0; 4];
+
+        write.write_all(b"hello").unwrap();
+        assert!(!read_pipe(&mut read, &mut content, &mut buffer).unwrap());
+        assert_eq!(content, b"hello");
+
+        drop(write);
+        assert!(read_pipe(&mut read, &mut content, &mut buffer).unwrap());
+        assert_eq!(content, b"hello");
+    }
+}
